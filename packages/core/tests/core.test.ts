@@ -17,6 +17,8 @@ import {
   LocalAuthEngine,
   MemoryStorageAdapter,
   migrateProject,
+  MIGRATION_STEPS,
+  UnsupportedSchemaVersionError,
   parseCommandText,
   projectToCommandText,
   pushHistory,
@@ -112,7 +114,7 @@ describe('packages/core — security & migration', () => {
       ],
     };
     const res = migrateProject(legacy);
-    expect(res.project.schemaVersion).toBe('1.0.0');
+    expect(res.project.schemaVersion).toBe('1.1.0');
     expect(res.project.theme.mode).toBe('dark');
     expect(res.warnings.length).toBe(1);
     expect((res.project as any).apiKey).toBeUndefined();
@@ -670,5 +672,47 @@ describe('packages/core — AI template retrieval & validation', () => {
     const lock = reg.generateTemplateLock(exec.project);
     expect(lock.lockfileVersion).toBe(1);
     expect(lock.templates['ecom.product_catalog'].version).toBe('1.0.0');
+  });
+});
+
+describe('packages/core — migration registry fixtures', () => {
+  const page = (components: Record<string, unknown>) => ({
+    id: 'p1', name: 'Home', slug: 'home', rootComponentIds: ['b1'], components,
+  });
+  const base = { id: 'proj', name: 'P', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
+
+  it('has ordered, contiguous steps', () => {
+    expect(MIGRATION_STEPS.map((s) => `${s.from}->${s.to}`)).toEqual(['0.9.0->1.0.0', '1.0.0->1.1.0']);
+  });
+
+  it('migrates 0.9.0 fixture with missing component defaults', () => {
+    const r = migrateProject({ ...base, schemaVersion: '0.9.0', theme: { mode: 'light' }, pages: [page({ b1: { templateId: 'ui.button' } })] });
+    const c = (r.project.pages[0].components as any).b1;
+    expect(c).toMatchObject({ id: 'b1', templateVersion: '1.0.0', parentId: null, childIds: [], events: [] });
+    expect(r.migratedFrom).toBe('0.9.0');
+    expect(r.project.schemaVersion).toBe('1.1.0');
+  });
+
+  it('migrates 1.0.0 fixture and legacy string theme', () => {
+    const r = migrateProject({ ...base, schemaVersion: '1.0.0', theme: 'dark', pages: [page({ b1: { templateId: 'ui.button' } })] });
+    expect(r.project.theme.mode).toBe('dark');
+    expect(r.project.schemaVersion).toBe('1.1.0');
+  });
+
+  it('strips secrets, does not mutate input, and is idempotent', () => {
+    const input = { ...base, schemaVersion: '0.9.0', theme: 'dark', apiKey: 'secret-x', pages: [page({ b1: { templateId: 'ui.button' } })] };
+    const snapshot = JSON.parse(JSON.stringify(input));
+    const r = migrateProject(input);
+    expect(input).toEqual(snapshot);
+    expect(JSON.stringify(r.project)).not.toContain('secret-x');
+    expect(migrateProject(r.project).project).toEqual(r.project);
+  });
+
+  it('rejects future major and warns on newer minor', () => {
+    const p = { ...base, theme: { mode: 'light' }, pages: [page({})] };
+    expect(() => migrateProject({ ...p, schemaVersion: '2.0.0' })).toThrow(UnsupportedSchemaVersionError);
+    const r = migrateProject({ ...p, schemaVersion: '1.9.0' });
+    expect(r.warnings.join(' ')).toMatch(/newer/);
+    expect(r.project.schemaVersion).toBe('1.1.0');
   });
 });

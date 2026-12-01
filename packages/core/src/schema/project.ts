@@ -2,7 +2,7 @@ import { DemoPackIdSchema, PresentationSchema } from '../demo/catalog.js';
 import { z } from 'zod';
 import { isSafeColor, isSafeUrl, isValidAndroidPackageId, slugify } from '../security/validators.js';
 
-export const CURRENT_SCHEMA_VERSION = '1.0.0';
+export const CURRENT_SCHEMA_VERSION = '1.1.0';
 
 export const ThemeModeSchema = z.enum(['light', 'dark']);
 
