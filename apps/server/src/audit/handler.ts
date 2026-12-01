@@ -6,6 +6,7 @@ import {
   type ProjectAuditResult,
   type ProjectAuditSpec,
   type ValidatedAiPlan,
+  summarizeProjectDiff,
 } from '@templateforge/core';
 
 export type AuditVerifier = (project: Project, input: ProjectAuditInput) => Promise<AuditVerification>;
@@ -18,8 +19,52 @@ export type AuditPlanner = (
   | { ok: false; error: string; retryable: boolean; assessment?: string; missing?: string[] }
 >;
 
+export const DEFAULT_FEEDBACK_BYTE_BUDGET = 16 * 1024;
+const bytes = (value: string) => Buffer.byteLength(value, 'utf8');
+
+export function buildFeedback(
+  baseline: AuditVerification | undefined,
+  attempts: ProjectAuditResult['attempts'],
+  budget = DEFAULT_FEEDBACK_BYTE_BUDGET,
+): string {
+  const full = JSON.stringify({ baseline, previousAttempts: attempts });
+  if (bytes(full) <= budget) return full;
+  const compact = (attempt: ProjectAuditResult['attempts'][number]) => ({
+    number: attempt.number,
+    status: attempt.verification?.status ?? (attempt.error ? 'error' : 'unknown'),
+    error: attempt.error ?? attempt.verification?.error,
+    diff: attempt.diff,
+  });
+  const clip = (text: string | undefined, max: number) => (text && text.length > max ? text.slice(0, max) + '…' : text);
+  const build = (limit: number) => {
+    const earlier = attempts.slice(0, -1).map(a => {
+      const c = compact(a);
+      return { ...c, error: clip(c.error, limit / 4), diff: limit < 200 ? undefined : c.diff };
+    });
+    const latest = attempts[attempts.length - 1];
+    const trim = (v: AuditVerification | undefined) =>
+      v && { ...v, checks: v.checks.slice(0, 20).map(c => clip(c, Math.max(limit, 100)) ?? ''), error: clip(v.error, 4000) };
+    const latestOut = latest && {
+      ...latest,
+      assessment: clip(latest.assessment, limit),
+      changes: latest.changes.slice(0, 20).map(c => clip(c, Math.max(limit, 100)) ?? ''),
+      verification: trim(latest.verification),
+    };
+    return JSON.stringify({ baseline: trim(baseline), earlierAttempts: earlier, latestAttempt: latestOut });
+  };
+  for (const limit of [2000, 1000, 400, 150, 0]) {
+    const out = build(limit);
+    if (bytes(out) <= budget) return out;
+  }
+  return build(0).slice(0, budget);
+}
+
 export class ProjectAuditHandler implements ProjectAuditSpec {
-  constructor(private readonly verify: AuditVerifier, private readonly plan: AuditPlanner) {}
+  constructor(
+    private readonly verify: AuditVerifier,
+    private readonly plan: AuditPlanner,
+    private readonly feedbackBudget = DEFAULT_FEEDBACK_BYTE_BUDGET,
+  ) {}
 
   async execute(input: ProjectAuditInput): Promise<ProjectAuditResult> {
     const { project } = input;
@@ -41,7 +86,7 @@ export class ProjectAuditHandler implements ProjectAuditSpec {
       }
 
       for (let number = 1; number <= MAX_AUDIT_ATTEMPTS; number += 1) {
-        const feedback = JSON.stringify({ baseline, previousAttempts: attempts });
+        const feedback = buildFeedback(baseline, attempts, this.feedbackBudget);
         const proposal = await this.plan(project, input, feedback);
         if (!proposal.ok) {
           attempts.push({
@@ -64,6 +109,7 @@ export class ProjectAuditHandler implements ProjectAuditSpec {
           missing: plan.unsupported,
           changes: plan.changeSummary,
         };
+        attempt.diff = summarizeProjectDiff(project, plan.resultingProject);
         attempts.push(attempt);
         const changed = plan.commands.length > 0;
         if (!changed && baseline.status === 'failed') {

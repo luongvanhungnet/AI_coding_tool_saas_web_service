@@ -1,7 +1,9 @@
 import { expect, it, vi } from 'vitest';
-import { createEmptyProject, validateAiResponse } from '@templateforge/core';
+import { createEmptyProject, summarizeProjectDiff, ProjectAuditResultSchema, validateAiResponse } from '@templateforge/core';
 import { defaultRegistry } from '@templateforge/templates';
-import { ProjectAuditHandler } from '../src/audit/handler.js';
+import { readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { ProjectAuditHandler, buildFeedback } from '../src/audit/handler.js';
 
 it('stops after three failed repairs, reports each failure, and keeps the original project', async () => {
   const project = createEmptyProject({ name: 'Audit project' });
@@ -76,4 +78,61 @@ it('returns a tested DeepSeek candidate from the audit API after feeding it the 
     await app.close();
     await fs.rm(dataDir, { recursive: true, force: true });
   }
+});
+
+it('summarizes page, component, and seed-count diffs deterministically', () => {
+  const before = createEmptyProject({ name: 'Diff' });
+  const after = structuredClone(before);
+  after.pages.push({ ...structuredClone(before.pages[0]), id: 'new-page', components: { extra: { id: 'extra' } as never } });
+  after.collections.push({ id: 'c1', name: 'C', fields: [{ name: 'a', label: 'A', type: 'string' }], seedData: [{}, {}] });
+  const diff = summarizeProjectDiff(before, after);
+  expect(diff.pages).toEqual({ added: ['new-page'], removed: [] });
+  expect(diff.components.added).toEqual(['extra']);
+  expect(diff.collections).toEqual([{ id: 'c1', before: 0, after: 2 }]);
+  expect(summarizeProjectDiff(after, before).pages.removed).toEqual(['new-page']);
+  expect(summarizeProjectDiff(before, before)).toEqual({
+    pages: { added: [], removed: [] },
+    components: { added: [], removed: [], updated: [] },
+    collections: [],
+  });
+});
+
+it('bounds feedback under large attempt histories and keeps the latest errors', async () => {
+  const huge = 'x'.repeat(50000);
+  const attempts = [1, 2, 3].map(number => ({
+    number, assessment: huge, missing: [], changes: [huge],
+    verification: { status: 'failed' as const, checks: [huge], error: 'err' + number },
+  }));
+  const baseline = { status: 'failed' as const, checks: [], error: 'baseline-error' };
+  const out = buildFeedback(baseline, attempts, 16 * 1024);
+  expect(Buffer.byteLength(out)).toBeLessThanOrEqual(16 * 1024);
+  expect(out).toContain('baseline-error');
+  expect(out).toContain('err3');
+
+  const project = createEmptyProject({ name: 'Audit project' });
+  const seen: number[] = [];
+  const handler = new ProjectAuditHandler(
+    async () => ({ status: 'failed', checks: ['y'.repeat(30000)], error: 'boom' }),
+    async (candidate, _input, feedback) => {
+      seen.push(Buffer.byteLength(feedback));
+      return { ok: true as const, plan: validateAiResponse(JSON.stringify({
+        summary: 's'.repeat(300), commands: [{ operation: 'SET_THEME', mode: 'dark' }],
+      }), candidate, defaultRegistry) };
+    },
+    2048,
+  );
+  const report = await handler.execute({ project, goal: 'g', scenario: 'web' });
+  expect(seen.every(size => size <= 2048)).toBe(true);
+  expect(report.attempts[0].diff).toBeDefined();
+  expect(ProjectAuditResultSchema.safeParse(report).success).toBe(true);
+});
+
+it('cleans up temp directories when the verifier throws', async () => {
+  const { verifyProject } = await import('../src/audit/verifyProject.js');
+  const count = () => readdirSync(tmpdir()).filter(name => name.startsWith('templateforge-audit-')).length;
+  const before = count();
+  const broken = { ...createEmptyProject({ name: 'x' }), pages: null } as never;
+  const result = await verifyProject(broken, { project: broken, goal: 'g', scenario: 'web' });
+  expect(['failed', 'unavailable']).toContain(result.status);
+  expect(count()).toBe(before);
 });
