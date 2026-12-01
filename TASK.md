@@ -34,7 +34,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | Status | ID | Title | Workspace(s) | Priority | Depends On | Parallel Group |
 | :---: | --- | --- | --- | :---: | --- | :---: |
 | [x] | `T01` | Respect `.env` DeepSeek model/baseUrl & fix reasoning test budget | `apps/server` | P0 | — | `A` | `324dfa1` |
-| [ ] | `T02` | Reasoning token accounting & JSON-mode recovery in AI planner | `apps/server`, `packages/core` | P0 | `T01` | `A2` |
+| [x] | `T02` | Reasoning token accounting & JSON-mode recovery in AI planner | `apps/server`, `packages/core` | P0 | `T01` | `A2` | `d5a406d` |
 | [ ] | `T03` | DeepSeek retry/backoff, `AbortSignal` cancellation & quota fairness | `apps/server`, `apps/studio` | P1 | `T01` | `A2` |
 | [ ] | `T04` | Structured audit diffing & bounded verification feedback payload | `apps/server`, `packages/core` | P1 | `T02` | `A3` |
 | [ ] | `T05` | Ordered schema migration registry (`0.9.0` -> `1.0.0` -> `1.1.0`) | `packages/core` | P1 | — | `B` |
@@ -86,7 +86,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T02 — Reasoning token accounting & JSON-mode recovery in AI planner
+### [x] T02 — Reasoning token accounting & JSON-mode recovery in AI planner — `d5a406d`, 70 tests pass
 - **Workspace**: `apps/server`, `packages/core`
 - **Priority**: P0 | **Depends On**: `T01` | **Parallel Group**: `A2`
 - **Target Files**:
