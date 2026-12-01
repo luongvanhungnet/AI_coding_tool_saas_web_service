@@ -13,6 +13,7 @@ import {
   executeActionSteps,
   isSafeRelativePath,
   isSafeUrl,
+  lintCommandScript,
   isValidAndroidPackageId,
   LocalAuthEngine,
   MemoryStorageAdapter,
@@ -714,5 +715,29 @@ describe('packages/core — migration registry fixtures', () => {
     const r = migrateProject({ ...p, schemaVersion: '1.9.0' });
     expect(r.warnings.join(' ')).toMatch(/newer/);
     expect(r.project.schemaVersion).toBe('1.1.0');
+  });
+});
+
+describe('lintCommandScript', () => {
+  const registry = new TemplateRegistry();
+
+  it('reports syntax errors with line numbers', () => {
+    const r = lintCommandScript('CREATE_APP "X"\nBOGUS_OP foo', registry);
+    expect(r.valid).toBe(false);
+    expect(r.errors.some(e => e.code === 'DSL_SYNTAX_ERROR' && e.line === 2)).toBe(true);
+  });
+
+  it('flags secret-like literals without echoing them', () => {
+    const r = lintCommandScript('CREATE_APP "X"\n# key sk-abcdefghijklmnopqrstuvwxyz123456', registry);
+    const d = r.errors.find(e => e.code === 'DSL_SECRET_LITERAL_DETECTED');
+    expect(d?.line).toBe(2);
+    expect(d?.message).not.toContain('abcdefghijkl');
+  });
+
+  it('flags unknown templates and unresolved component refs', () => {
+    const r = lintCommandScript('CREATE_APP "X"\nADD_TEMPLATE nope.template TO Home\nREMOVE_TEMPLATE ghost', registry);
+    const codes = r.errors.map(e => e.code);
+    expect(codes).toContain('DSL_UNKNOWN_TEMPLATE');
+    expect(codes).toContain('DSL_UNRESOLVED_COMPONENT_REF');
   });
 });

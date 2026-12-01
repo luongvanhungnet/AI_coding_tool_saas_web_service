@@ -5,6 +5,7 @@ export * from './registry/types.js';
 export * from './registry/registry.js';
 export * from './commands/schema.js';
 export * from './commands/parser.js';
+export * from './commands/linter.js';
 export * from './commands/serializer.js';
 export * from './commands/interpreter.js';
 export * from './data/store.js';

@@ -1,8 +1,28 @@
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { demoMediaFiles, applyCommands, createEmptyProject, parseCommandScript } from '@templateforge/core';
+import { demoMediaFiles, applyCommands, lintCommandScript, createEmptyProject, parseCommandScript } from '@templateforge/core';
 import { generateAppFiles, generateFullStackBundle } from '@templateforge/generator';
 import { defaultRegistry } from '@templateforge/templates';
+
+async function check(input, json) {
+  const script = await readFile(input, 'utf8');
+  const lint = lintCommandScript(script, defaultRegistry);
+  let dryRun = [];
+  if (lint.valid) {
+    const ast = parseCommandScript(script);
+    const result = applyCommands(createEmptyProject(), ast.commands, defaultRegistry);
+    if (!result.ok) dryRun = result.errors.map(error => ({ code: 'DSL_APPLY_ERROR', line: 0, message: error.operation + ': ' + error.message }));
+  }
+  const errors = [...lint.errors, ...dryRun];
+  const report = { valid: errors.length === 0, errors, warnings: lint.warnings };
+  if (json) console.log(JSON.stringify(report, null, 2));
+  else {
+    for (const d of errors) console.error('error ' + d.code + ' line ' + d.line + ': ' + d.message);
+    for (const d of lint.warnings) console.error('warning ' + d.code + ' line ' + d.line + ': ' + d.message);
+    if (report.valid) console.log('OK: ' + input);
+  }
+  if (!report.valid) process.exitCode = 1;
+}
 
 async function compile([input, output, target = 'fullstack', ...extra]) {
   if (!input || !output || extra.length || !['web', 'fullstack'].includes(target)) {
@@ -44,7 +64,15 @@ async function compile([input, output, target = 'fullstack', ...extra]) {
 }
 
 try {
-  await compile(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv.includes('--check') || argv.includes('--json')) {
+    const json = argv.includes('--json');
+    const rest = argv.filter(arg => arg !== '--check' && arg !== '--json');
+    if (!argv.includes('--check') || rest.length !== 1) throw new Error('Usage: npm run dsl:compile -- --check [--json] <script.md>');
+    await check(rest[0], json);
+  } else {
+    await compile(argv);
+  }
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
