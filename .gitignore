@@ -1,0 +1,50 @@
+# Dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+service-account*.json
+
+# Local databases and runtime data
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+.agent-data/
+/apps/server/data/
+/apps/build-agent/workspaces/
+
+# Generated exports and archives
+/.dsl-verification-final/
+/demo-bookstore-interactive/
+/demo-bookstore-M7U2UY/
+/edge-ecommerce-gCOY1A/
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
+*.bak
+*.dump
+
+# Test and coverage output
+playwright-report/
+test-results/
+coverage/

@@ -1,0 +1,747 @@
+export interface PaymentMethodCapability {
+  id: 'cash_on_delivery' | 'bank_transfer' | 'credit_card' | 'vnpay';
+  label: string;
+  enabled: boolean;
+}
+
+export interface PaymentConfig {
+  currency: string;
+  vnpayEnabled: boolean;
+  methods: PaymentMethodCapability[];
+}
+
+export interface VnpayPaymentSummary {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  txnRef: string;
+  provider: 'vnpay';
+  currency: 'VND';
+  amountVnd: number;
+  amountVnp: number;
+  status: 'Pending' | 'Paid' | 'Failed' | 'Cancelled';
+  reconciliationState: 'None' | 'NeedsReconciliation' | 'Reconciled';
+  providerTxnNo: string | null;
+  responseCode: string | null;
+  transactionStatus: string | null;
+  updatedAt: string;
+  paidAt: string | null;
+}
+
+export interface VnpayIpnResponse {
+  RspCode: '00' | '01' | '02' | '04' | '97' | '99';
+  Message: string;
+}
+
+export interface VnpayReturnPayload {
+  ok: boolean;
+  verified: boolean;
+  mutated: false;
+  status: string;
+  txnRef: string;
+  orderNumber: string | null;
+  amountVnd: number | null;
+  transactionNo: string | null;
+  responseCode: string | null;
+  message: string;
+}
+
+/**
+ * Generates the standalone ES module (`server/vnpay.mjs`) for VNPay 2.1.0 sandbox checkout,
+ * HMAC-SHA512 signing/verification, monotonic IPN state transitions, and read-only return handling.
+ */
+export function generateVnpayPaymentModule(): string {
+  return String.raw`import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+
+const VNPAY_VERSION = '2.1.0';
+const VNPAY_COMMAND = 'pay';
+const VNPAY_CURRENCY = 'VND';
+const VNPAY_EXPIRY_MS = 15 * 60 * 1000;
+const TMN_CODE_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const HEX_SHA512_RE = /^[0-9a-f]{128}$/i;
+const DIGITS_RE = /^\d+$/;
+
+const AMBIGUOUS_RESPONSE_CODES = new Set(['07']);
+const AMBIGUOUS_TXN_STATUSES = new Set(['01', '04', '05', '06', '07']);
+const TERMINAL_FAILURE_RESPONSE_CODES = new Set([
+  '09', '10', '11', '12', '13', '24', '51', '65', '75', '79', '99',
+]);
+const TERMINAL_FAILURE_TXN_STATUSES = new Set(['02', '09']);
+
+/**
+ * Loads optional local .env from the generated app root without overwriting existing env vars.
+ */
+function isValidHttpUrl(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strictly enables VNPay only for VND stores with complete, valid server-side configuration.
+ */
+export function readVnpayConfig(env = process.env, project = null) {
+  const currency = String(project?.theme?.currency || 'USD').trim().toUpperCase();
+  const localeRaw = String(project?.theme?.locale || 'vi-VN').trim().toLowerCase();
+  const locale = localeRaw.startsWith('en') ? 'en' : 'vn';
+
+  if (currency !== VNPAY_CURRENCY) {
+    return { enabled: false, currency, locale, reason: 'Store currency is not VND.' };
+  }
+
+  const tmnCode = String(env?.VNPAY_TMN_CODE || '').trim();
+  const hashSecret = String(env?.VNPAY_HASH_SECRET || '').trim();
+  const paymentUrl = String(env?.VNPAY_PAYMENT_URL || '').trim();
+  const returnUrl = String(env?.VNPAY_RETURN_URL || '').trim();
+
+  if (!TMN_CODE_RE.test(tmnCode)) {
+    return { enabled: false, currency, locale, reason: 'Missing or invalid VNPAY_TMN_CODE.' };
+  }
+  if (hashSecret.length < 8 || /[\u0000-\u001F\u007F]/.test(hashSecret)) {
+    return { enabled: false, currency, locale, reason: 'Missing or invalid VNPAY_HASH_SECRET.' };
+  }
+  if (!isValidHttpUrl(paymentUrl) || !['https://sandbox.vnpayment.vn', 'https://pay.vnpay.vn'].includes(new URL(paymentUrl).origin)) {
+    return { enabled: false, currency, locale, reason: 'Missing or invalid VNPAY_PAYMENT_URL.' };
+  }
+  if (!isValidHttpUrl(returnUrl)) {
+    return { enabled: false, currency, locale, reason: 'Missing or invalid VNPAY_RETURN_URL.' };
+  }
+
+  return {
+    enabled: true,
+    currency: VNPAY_CURRENCY,
+    locale,
+    tmnCode,
+    hashSecret,
+    paymentUrl,
+    returnUrl,
+  };
+}
+
+/**
+ * Returns non-secret payment capabilities safe to expose to the storefront UI.
+ */
+export function getPublicPaymentConfig(vnpayConfig) {
+  const enabled = Boolean(vnpayConfig?.enabled);
+  const methods = [
+    { id: 'cash_on_delivery', label: 'Cash on Delivery', enabled: true },
+    { id: 'bank_transfer', label: 'Bank Transfer', enabled: true },
+  ];
+  if (enabled) {
+    methods.push({ id: 'vnpay', label: 'VNPay', enabled: true });
+  }
+  return {
+    currency: String(vnpayConfig?.currency || 'USD'),
+    vnpayEnabled: enabled,
+    methods,
+  };
+}
+
+export function ensurePaymentsSchema(db) {
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS payments (' +
+      'id TEXT PRIMARY KEY,' +
+      'order_id TEXT NOT NULL,' +
+      'order_number TEXT NOT NULL,' +
+      'txn_ref TEXT UNIQUE NOT NULL,' +
+      'provider TEXT NOT NULL,' +
+      'currency TEXT NOT NULL,' +
+      'amount_vnd INTEGER NOT NULL,' +
+      'amount_vnp INTEGER NOT NULL,' +
+      'status TEXT NOT NULL,' +
+      "reconciliation_state TEXT NOT NULL DEFAULT 'None'," +
+      'provider_txn_no TEXT,' +
+      'bank_code TEXT,' +
+      'bank_tran_no TEXT,' +
+      'card_type TEXT,' +
+      'pay_date TEXT,' +
+      'response_code TEXT,' +
+      'transaction_status TEXT,' +
+      'stock_restored INTEGER NOT NULL DEFAULT 0,' +
+      'items_snapshot_json TEXT NOT NULL,' +
+      'created_at TEXT NOT NULL,' +
+      'updated_at TEXT NOT NULL,' +
+      'paid_at TEXT' +
+    ');' +
+    'CREATE INDEX IF NOT EXISTS idx_payments_order_id ON payments(order_id);' +
+    'CREATE INDEX IF NOT EXISTS idx_payments_txn_ref ON payments(txn_ref);'
+  );
+}
+
+/**
+ * Formats a Date into VNPay's Asia/Ho_Chi_Minh YYYYMMDDHHmmss timestamp.
+ */
+export function formatVnpayDate(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const map = {};
+  for (const p of parts) {
+    map[p.type] = p.value;
+  }
+  const hour = map.hour === '24' ? '00' : map.hour;
+  return String(map.year) + String(map.month) + String(map.day) + String(hour) + String(map.minute) + String(map.second);
+}
+
+export function encodeVnpayParam(value) {
+  return encodeURIComponent(String(value)).replace(/%20/g, '+');
+}
+
+export function buildVnpaySignData(params) {
+  if (!params || typeof params !== 'object') {
+    throw new Error('VNPay parameters must be an object.');
+  }
+  const keys = Object.keys(params)
+    .filter((k) => {
+      if (!k.startsWith('vnp_') || k === 'vnp_SecureHash' || k === 'vnp_SecureHashType') {
+        return false;
+      }
+      const val = params[k];
+      if (Array.isArray(val)) {
+        throw new Error('Duplicate VNPay parameter: ' + k);
+      }
+      return val !== undefined && val !== null && String(val) !== '';
+    })
+    .sort();
+
+  return keys
+    .map((k) => encodeURIComponent(k) + '=' + encodeVnpayParam(params[k]))
+    .join('&');
+}
+
+export function signVnpayParams(params, hashSecret) {
+  const signData = buildVnpaySignData(params);
+  const secureHash = crypto
+    .createHmac('sha512', String(hashSecret))
+    .update(Buffer.from(signData, 'utf8'))
+    .digest('hex');
+  return { signData, secureHash };
+}
+
+function timingSafeTextEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  return bufA.length > 0 && bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function verifyVnpaySignature(query, hashSecret) {
+  if (!hashSecret || !query || typeof query !== 'object') return false;
+  const rawHash = query.vnp_SecureHash;
+  if (typeof rawHash !== 'string' || !HEX_SHA512_RE.test(rawHash)) return false;
+  try {
+    const expected = signVnpayParams(query, hashSecret).secureHash;
+    const providedBuf = Buffer.from(rawHash.toLowerCase(), 'hex');
+    const expectedBuf = Buffer.from(expected.toLowerCase(), 'hex');
+    return (
+      providedBuf.length === 64 &&
+      expectedBuf.length === 64 &&
+      crypto.timingSafeEqual(providedBuf, expectedBuf)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Converts authoritative VND order total to whole VND and VNPay x100 units.
+ */
+export function toVnpayAmount(orderTotal) {
+  const wholeVnd = Math.round(Number(orderTotal));
+  if (!Number.isSafeInteger(wholeVnd) || wholeVnd <= 0) {
+    throw new Error('Order total must be a positive whole VND amount for VNPay.');
+  }
+  const amountVnp = wholeVnd * 100;
+  if (!Number.isSafeInteger(amountVnp) || amountVnp <= 0) {
+    throw new Error('VNPay amount exceeds safe integer bounds.');
+  }
+  return { amountVnd: wholeVnd, amountVnp };
+}
+
+/**
+ * Resolves and validates checkout payment method; rejects unsupported methods and unconfigured VNPay.
+ */
+export function resolveCheckoutPaymentMethod(rawMethod, vnpayConfig) {
+  const trimmed = String(rawMethod || '').trim();
+  const normalized = (trimmed || 'Cash on Delivery').toLowerCase();
+
+  if (normalized === 'cash on delivery' || normalized === 'cod') {
+    return { ok: true, paymentMethod: 'Cash on Delivery', initialStatus: 'Pending', isVnpay: false };
+  }
+  if (normalized === 'bank transfer') {
+    return { ok: true, paymentMethod: 'Bank Transfer', initialStatus: 'Pending', isVnpay: false };
+  }
+  if (normalized === 'credit card' || normalized === 'card') {
+    return { ok: true, paymentMethod: 'Credit Card', initialStatus: 'Pending', isVnpay: false };
+  }
+  if (normalized === 'vnpay') {
+    if (!vnpayConfig?.enabled) {
+      return { ok: false, statusCode: 400, error: 'VNPay is not enabled for this store.' };
+    }
+    return { ok: true, paymentMethod: 'VNPay', initialStatus: 'Pending', isVnpay: true };
+  }
+  return { ok: false, statusCode: 400, error: 'Unsupported payment method.' };
+}
+
+export function normalizeClientIp(rawIp) {
+  let ip = String(rawIp || '').split(',')[0].trim();
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  if (ip === '::1') ip = '127.0.0.1';
+  if (!ip || ip.length > 45 || !/^[0-9a-fA-F:.]+$/.test(ip)) return '127.0.0.1';
+  return ip;
+}
+
+export function sanitizeOrderInfo(orderNumber) {
+  const clean = String(orderNumber || '').replace(/[^A-Za-z0-9_-]/g, '');
+  return ('Payment for order ' + (clean || 'ORDER')).slice(0, 255);
+}
+
+export function createVnpayPaymentUrl({ vnpayConfig, orderNumber, txnRef, amountVnp, clientIp, now = new Date() }) {
+  const createDate = formatVnpayDate(now);
+  const expireDate = formatVnpayDate(new Date(now.getTime() + VNPAY_EXPIRY_MS));
+  const params = {
+    vnp_Version: VNPAY_VERSION,
+    vnp_Command: VNPAY_COMMAND,
+    vnp_TmnCode: vnpayConfig.tmnCode,
+    vnp_Amount: String(amountVnp),
+    vnp_CreateDate: createDate,
+    vnp_ExpireDate: expireDate,
+    vnp_CurrCode: VNPAY_CURRENCY,
+    vnp_IpAddr: normalizeClientIp(clientIp),
+    vnp_Locale: vnpayConfig.locale || 'vn',
+    vnp_OrderInfo: sanitizeOrderInfo(orderNumber),
+    vnp_OrderType: 'other',
+    vnp_ReturnUrl: vnpayConfig.returnUrl,
+    vnp_TxnRef: String(txnRef),
+  };
+  const { signData, secureHash } = signVnpayParams(params, vnpayConfig.hashSecret);
+  const sep = vnpayConfig.paymentUrl.includes('?') ? '&' : '?';
+  return vnpayConfig.paymentUrl + sep + signData + '&vnp_SecureHash=' + secureHash;
+}
+
+function toPublicPayment(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    orderId: row.order_id,
+    orderNumber: row.order_number,
+    txnRef: row.txn_ref,
+    provider: row.provider,
+    currency: row.currency,
+    amountVnd: Number(row.amount_vnd),
+    amountVnp: Number(row.amount_vnp),
+    status: row.status,
+    reconciliationState: row.reconciliation_state,
+    providerTxnNo: row.provider_txn_no || null,
+    responseCode: row.response_code || null,
+    transactionStatus: row.transaction_status || null,
+    updatedAt: row.updated_at,
+    paidAt: row.paid_at || null,
+  };
+}
+
+/**
+ * Inserts a Pending payment record inside the active checkout SQLite transaction and returns paymentUrl.
+ */
+export function createPendingVnpayPayment({ db, vnpayConfig, order, verifiedItems, clientIp }) {
+  const { amountVnd, amountVnp } = toVnpayAmount(order.total);
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const txnRef = String(order.orderNumber).replace(/[^A-Za-z0-9_-]/g, '');
+  const paymentId = 'pay_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
+  const snapshot = verifiedItems.map((v) => ({
+    productId: String(v.prod.id),
+    quantity: Number(v.qty),
+    stockField: v.stockField === 'quantity' ? 'quantity' : 'stock',
+  }));
+
+  db.prepare(
+    'INSERT INTO payments (' +
+      'id, order_id, order_number, txn_ref, provider, currency, amount_vnd, amount_vnp, ' +
+      'status, reconciliation_state, stock_restored, items_snapshot_json, created_at, updated_at' +
+    ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)'
+  ).run(
+    paymentId,
+    String(order.id),
+    String(order.orderNumber),
+    txnRef,
+    'vnpay',
+    VNPAY_CURRENCY,
+    amountVnd,
+    amountVnp,
+    'Pending',
+    'None',
+    JSON.stringify(snapshot),
+    nowIso,
+    nowIso,
+  );
+
+  const row = db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
+  const paymentUrl = createVnpayPaymentUrl({
+    vnpayConfig,
+    orderNumber: order.orderNumber,
+    txnRef,
+    amountVnp,
+    clientIp,
+    now,
+  });
+
+  return { payment: toPublicPayment(row), paymentUrl };
+}
+
+export function getPendingVnpayCheckoutPayload({ db, vnpayConfig, orderId, clientIp }) {
+  const row = db.prepare("SELECT * FROM payments WHERE order_id = ? AND provider = 'vnpay'").get(String(orderId));
+  if (!row) return null;
+  const payment = toPublicPayment(row);
+  const paymentUrl =
+    row.status === 'Pending' && vnpayConfig?.enabled
+      ? createVnpayPaymentUrl({
+          vnpayConfig,
+          orderNumber: row.order_number,
+          txnRef: row.txn_ref,
+          amountVnp: Number(row.amount_vnp),
+          clientIp,
+        })
+      : undefined;
+  return paymentUrl ? { payment, paymentUrl } : { payment };
+}
+
+export function classifyVnpayOutcome(responseCode, transactionStatus) {
+  const rc = String(responseCode || '').trim();
+  const ts = String(transactionStatus || '').trim();
+  if (rc === '00' && ts === '00') {
+    return { outcome: 'paid', paymentStatus: 'Paid', orderStatus: 'Paid' };
+  }
+  if (AMBIGUOUS_RESPONSE_CODES.has(rc) || AMBIGUOUS_TXN_STATUSES.has(ts)) {
+    return { outcome: 'ambiguous', paymentStatus: 'Pending', orderStatus: 'Pending' };
+  }
+  if (rc === '00' || ts === '00') {
+    return { outcome: 'ambiguous', paymentStatus: 'Pending', orderStatus: 'Pending' };
+  }
+  if (TERMINAL_FAILURE_RESPONSE_CODES.has(rc) || TERMINAL_FAILURE_TXN_STATUSES.has(ts)) {
+    return {
+      outcome: 'failed',
+      paymentStatus: rc === '24' ? 'Cancelled' : 'Failed',
+      orderStatus: 'Cancelled',
+    };
+  }
+  return { outcome: 'ambiguous', paymentStatus: 'Pending', orderStatus: 'Pending' };
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function singleQueryString(val) {
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function safeRollback(db) {
+  try {
+    db.exec('ROLLBACK');
+  } catch {
+    // Ignore if transaction was already closed
+  }
+}
+
+export function registerVnpayRoutes(app, deps) {
+  const { db, distDir, getVnpayConfig, getColItem, upsertCol, logAudit, salesService } = deps;
+
+  app.get('/api/payments/config', async () => ({
+    ok: true,
+    ...getPublicPaymentConfig(getVnpayConfig()),
+  }));
+
+  app.get('/api/payments/vnpay/status/:txnRef', async (req, reply) => {
+    const txnRef = String(req.params?.txnRef || '').trim();
+    if (!txnRef) {
+      return reply.status(400).send({ ok: false, error: 'Missing transaction reference.' });
+    }
+    const row = db
+      .prepare("SELECT * FROM payments WHERE txn_ref = ? AND provider = 'vnpay'")
+      .get(txnRef);
+    if (!row) {
+      return reply.status(404).send({ ok: false, error: 'Payment not found.' });
+    }
+    return { ok: true, payment: toPublicPayment(row) };
+  });
+
+  // Read-only browser return handler: verifies signature/amount and renders/redirects without mutating DB
+  app.get('/api/payments/vnpay/return', async (req, reply) => {
+    const query = req.query && typeof req.query === 'object' ? req.query : {};
+    const vnpayConfig = getVnpayConfig();
+    const txnRef = singleQueryString(query.vnp_TxnRef);
+    const responseCode = singleQueryString(query.vnp_ResponseCode) || null;
+    const transactionNo = singleQueryString(query.vnp_TransactionNo) || null;
+    const rawAmount = singleQueryString(query.vnp_Amount);
+    const tmnCode = singleQueryString(query.vnp_TmnCode);
+
+    const payment = txnRef
+      ? db.prepare("SELECT * FROM payments WHERE txn_ref = ? AND provider = 'vnpay'").get(txnRef)
+      : null;
+
+    const sigOk = vnpayConfig.enabled && verifyVnpaySignature(query, vnpayConfig.hashSecret);
+    const tmnOk = vnpayConfig.enabled && timingSafeTextEqual(tmnCode, vnpayConfig.tmnCode);
+    const amountOk = Boolean(payment) && DIGITS_RE.test(rawAmount) && rawAmount === String(payment.amount_vnp);
+    const verified = Boolean(sigOk && tmnOk && payment && amountOk);
+
+    const status = payment ? String(payment.status) : 'Unknown';
+    const message = !vnpayConfig.enabled
+      ? 'VNPay is not enabled.'
+      : !sigOk || !tmnOk
+        ? 'Invalid VNPay return signature.'
+        : !payment
+          ? 'Payment reference not found.'
+          : !amountOk
+            ? 'Payment amount mismatch.'
+            : status === 'Paid'
+              ? 'Payment confirmed.'
+              : status === 'Pending'
+                ? 'Payment is awaiting IPN confirmation.'
+                : 'Payment was not completed (' + status + ').';
+
+    const payload = {
+      ok: verified,
+      verified,
+      mutated: false,
+      status,
+      txnRef,
+      orderNumber: payment ? String(payment.order_number) : null,
+      amountVnd: payment ? Number(payment.amount_vnd) : null,
+      transactionNo: verified ? transactionNo : null,
+      responseCode: verified ? responseCode : null,
+      message,
+    };
+
+    const accept = String(req.headers.accept || '').toLowerCase();
+    const wantsJson =
+      singleQueryString(query.format) === 'json' ||
+      (accept.includes('application/json') && !accept.includes('text/html'));
+    if (wantsJson) {
+      return reply.status(200).send(payload);
+    }
+
+    const indexPath = distDir ? path.join(distDir, 'index.html') : '';
+    if (indexPath && fs.existsSync(indexPath)) {
+      const target =
+        '/?vnpayReturn=1&txnRef=' + encodeURIComponent(txnRef) +
+        '&verified=' + (verified ? '1' : '0') +
+        '&status=' + encodeURIComponent(status);
+      return reply.redirect(target, 302);
+    }
+
+    const html =
+      '<!doctype html><html lang="en"><head><meta charset="utf-8" />' +
+      '<title>VNPay Return Status</title></head><body>' +
+      '<h1>VNPay Payment Status</h1>' +
+      '<p>Reference: ' + escapeHtml(txnRef || 'N/A') + '</p>' +
+      '<p>Verified: ' + (verified ? 'Yes' : 'No') + '</p>' +
+      '<p>Status: ' + escapeHtml(status) + '</p>' +
+      '<p>' + escapeHtml(message) + '</p>' +
+      '</body></html>';
+    return reply.status(200).type('text/html; charset=utf-8').send(html);
+  });
+
+  // Authoritative server-to-server VNPay IPN callback
+  app.get('/api/payments/vnpay/ipn', async (req, reply) => {
+    const query = req.query && typeof req.query === 'object' ? req.query : {};
+    const vnpayConfig = getVnpayConfig();
+    if (!vnpayConfig.enabled) {
+      return reply.status(503).send({ RspCode: '99', Message: 'VNPay is not enabled' });
+    }
+
+    if (!verifyVnpaySignature(query, vnpayConfig.hashSecret)) {
+      return reply.status(200).send({ RspCode: '97', Message: 'Invalid Checksum' });
+    }
+
+    const tmnCode = singleQueryString(query.vnp_TmnCode);
+    if (!timingSafeTextEqual(tmnCode, vnpayConfig.tmnCode)) {
+      return reply.status(200).send({ RspCode: '99', Message: 'Invalid merchant' });
+    }
+
+    const txnRef = singleQueryString(query.vnp_TxnRef);
+    if (!txnRef) {
+      return reply.status(200).send({ RspCode: '01', Message: 'Order not found' });
+    }
+
+    const rawAmount = singleQueryString(query.vnp_Amount);
+    const responseCode = singleQueryString(query.vnp_ResponseCode);
+    const transactionStatus = singleQueryString(query.vnp_TransactionStatus);
+    const providerTxnNo = singleQueryString(query.vnp_TransactionNo) || null;
+    const bankCode = singleQueryString(query.vnp_BankCode) || null;
+    const bankTranNo = singleQueryString(query.vnp_BankTranNo) || null;
+    const cardType = singleQueryString(query.vnp_CardType) || null;
+    const payDate = singleQueryString(query.vnp_PayDate) || null;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const payment = db
+        .prepare("SELECT * FROM payments WHERE txn_ref = ? AND provider = 'vnpay'")
+        .get(txnRef);
+      if (!payment) {
+        safeRollback(db);
+        return reply.status(200).send({ RspCode: '01', Message: 'Order not found' });
+      }
+
+      if (!DIGITS_RE.test(rawAmount) || rawAmount !== String(payment.amount_vnp)) {
+        safeRollback(db);
+        return reply.status(200).send({ RspCode: '04', Message: 'Invalid amount' });
+      }
+
+      if (payment.status !== 'Pending') {
+        safeRollback(db);
+        return reply.status(200).send({ RspCode: '02', Message: 'Order already confirmed' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const decision = classifyVnpayOutcome(responseCode, transactionStatus);
+
+      if (decision.outcome === 'paid') {
+        salesService.commitOrderQuotaInTx(payment.order_id);
+        db.prepare(
+          'UPDATE payments SET status = ?, reconciliation_state = ?, provider_txn_no = ?, ' +
+            'bank_code = ?, bank_tran_no = ?, card_type = ?, pay_date = ?, response_code = ?, ' +
+            'transaction_status = ?, paid_at = ?, updated_at = ? WHERE id = ?'
+        ).run(
+          'Paid',
+          'Reconciled',
+          providerTxnNo,
+          bankCode,
+          bankTranNo,
+          cardType,
+          payDate,
+          responseCode || null,
+          transactionStatus || null,
+          nowIso,
+          nowIso,
+          payment.id,
+        );
+
+        const order = getColItem('orders', payment.order_id);
+        if (order) {
+          upsertCol('orders', payment.order_id, {
+            ...order,
+            status: 'Paid',
+            paymentStatus: 'Paid',
+            paymentTxnRef: payment.txn_ref,
+            paymentTransactionNo: providerTxnNo,
+            paymentResponseCode: responseCode || null,
+            paymentUpdatedAt: nowIso,
+          });
+        }
+        logAudit('vnpay:ipn', 'VNPAY_IPN_PAID', payment.order_id);
+        db.exec('COMMIT');
+        return reply.status(200).send({ RspCode: '00', Message: 'Confirm Success' });
+      }
+
+      if (decision.outcome === 'failed') {
+        const shouldRestore = Number(payment.stock_restored) === 0;
+        db.prepare(
+          'UPDATE payments SET status = ?, reconciliation_state = ?, provider_txn_no = ?, ' +
+            'bank_code = ?, bank_tran_no = ?, card_type = ?, pay_date = ?, response_code = ?, ' +
+            'transaction_status = ?, stock_restored = 1, updated_at = ? WHERE id = ?'
+        ).run(
+          decision.paymentStatus,
+          'Reconciled',
+          providerTxnNo,
+          bankCode,
+          bankTranNo,
+          cardType,
+          payDate,
+          responseCode || null,
+          transactionStatus || null,
+          nowIso,
+          payment.id,
+        );
+
+        if (shouldRestore) {
+          salesService.restoreOrderQuotaInTx(payment.order_id);
+          const snapshot = JSON.parse(payment.items_snapshot_json || '[]');
+          for (const item of snapshot) {
+            const prod = getColItem('products', item.productId);
+            if (!prod) continue;
+            const sf = item.stockField === 'quantity' ? 'quantity' : ('stock' in prod ? 'stock' : 'quantity');
+            const currentStock = Math.max(0, Math.floor(Number(prod[sf] ?? 0)));
+            upsertCol('products', String(prod.id), {
+              ...prod,
+              [sf]: currentStock + Math.max(0, Math.floor(Number(item.quantity || 0))),
+            });
+          }
+        }
+
+        const order = getColItem('orders', payment.order_id);
+        if (order) {
+          upsertCol('orders', payment.order_id, {
+            ...order,
+            status: 'Cancelled',
+            paymentStatus: decision.paymentStatus,
+            paymentTxnRef: payment.txn_ref,
+            paymentTransactionNo: providerTxnNo,
+            paymentResponseCode: responseCode || null,
+            paymentUpdatedAt: nowIso,
+          });
+        }
+        logAudit('vnpay:ipn', 'VNPAY_IPN_' + decision.paymentStatus.toUpperCase(), payment.order_id);
+        db.exec('COMMIT');
+        return reply.status(200).send({ RspCode: '00', Message: 'Confirm Success' });
+      }
+
+      // Ambiguous or intermediate status: keep Pending + mark NeedsReconciliation, do not restore stock
+      db.prepare(
+        'UPDATE payments SET reconciliation_state = ?, provider_txn_no = ?, ' +
+          'bank_code = ?, bank_tran_no = ?, card_type = ?, pay_date = ?, response_code = ?, ' +
+          'transaction_status = ?, updated_at = ? WHERE id = ?'
+      ).run(
+        'NeedsReconciliation',
+        providerTxnNo,
+        bankCode,
+        bankTranNo,
+        cardType,
+        payDate,
+        responseCode || null,
+        transactionStatus || null,
+        nowIso,
+        payment.id,
+      );
+
+      const order = getColItem('orders', payment.order_id);
+      if (order) {
+        upsertCol('orders', payment.order_id, {
+          ...order,
+          status: 'Pending',
+          paymentStatus: 'Pending',
+          reconciliationState: 'NeedsReconciliation',
+          paymentTxnRef: payment.txn_ref,
+          paymentTransactionNo: providerTxnNo,
+          paymentResponseCode: responseCode || null,
+          paymentUpdatedAt: nowIso,
+        });
+      }
+      logAudit('vnpay:ipn', 'VNPAY_IPN_PENDING_RECONCILIATION', payment.order_id);
+      db.exec('COMMIT');
+      return reply.status(200).send({ RspCode: '00', Message: 'Pending reconciliation' });
+    } catch {
+      safeRollback(db);
+      return reply.status(200).send({ RspCode: '99', Message: 'System error' });
+    }
+  });
+}
+`;
+}

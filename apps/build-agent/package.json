@@ -1,0 +1,19 @@
+{
+  "name": "@templateforge/build-agent",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.0.2",
+    "@templateforge/core": "*",
+    "fastify": "^5.2.1",
+    "jszip": "^3.10.1",
+    "zod": "^3.24.2"
+  }
+}

@@ -1,0 +1,667 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AI_SYSTEM_INSTRUCTION,
+  TemplateRegistry,
+  applyCommands,
+  buildAiUserPrompt,
+  commandsToText,
+  CommerceEngine,
+  createEmptyProject,
+  createHistoryState,
+  DataEngine,
+  evaluateCondition,
+  executeActionSteps,
+  isSafeRelativePath,
+  isSafeUrl,
+  isValidAndroidPackageId,
+  LocalAuthEngine,
+  MemoryStorageAdapter,
+  migrateProject,
+  parseCommandText,
+  projectToCommandText,
+  pushHistory,
+  redoHistory,
+  retrieveRelevantTemplates,
+  sanitizeCsvCell,
+  stripSecrets,
+  undoHistory,
+  validateAiResponse,
+} from '../src/index.js';
+import type { TemplateDefinition, RuntimeActionDispatcher } from '../src/index.js';
+
+function createTestRegistry(): TemplateRegistry<string> {
+  const registry = new TemplateRegistry<string>();
+  const make = (id: string, name: string, category: any, props: any, aliases?: string[]): TemplateDefinition<string> => ({
+    manifest: {
+      id,
+      name,
+      category,
+      description: `${name} template`,
+      version: '1.0.0',
+      platforms: ['web', 'android'],
+      dependencies: ['react'],
+      aliases,
+      isContainer: category === 'Layout',
+      properties: props,
+    },
+    render: ({ instance }) => `${id}:${instance.id}`,
+  });
+
+  registry.registerMany([
+    make('layout.sidebar', 'Sidebar', 'Layout', { title: { type: 'string', label: 'Title', default: 'Menu' } }, ['navigation.sidebar']),
+    make('layout.card', 'Card', 'Layout', { title: { type: 'string', label: 'Title', default: 'Card' } }),
+    make('ui.button', 'Button', 'UI', {
+      label: { type: 'string', label: 'Label', default: 'Click me' },
+      color: { type: 'color', label: 'Color', default: '#2563EB' },
+    }),
+    make('business.summary_card', 'Summary Card', 'Business', {
+      title: { type: 'string', label: 'Title', default: 'Total' },
+    }, ['dashboard.summary']),
+    make('chart.pie', 'Pie Chart', 'Visualization', {
+      title: { type: 'string', label: 'Title', default: 'Breakdown' },
+    }),
+    make('data.table', 'Data Table', 'Data', {
+      title: { type: 'string', label: 'Title', default: 'Records' },
+    }),
+    make('data.crud_form', 'CRUD Form', 'Data', {
+      submitLabel: { type: 'string', label: 'Submit Label', default: 'Save' },
+    }, ['form.expense']),
+  ]);
+  return registry;
+}
+
+describe('packages/core — security & migration', () => {
+  it('validates URLs, paths, package IDs, and strips secrets', () => {
+    expect(isSafeUrl('https://example.com/a.png')).toBe(true);
+    expect(isSafeUrl('data:image/png;base64,AAAA')).toBe(true);
+    expect(isSafeUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeUrl('data:text/html,<script>alert(1)</script>')).toBe(false);
+    expect(isSafeRelativePath('src/App.tsx')).toBe(true);
+    expect(isSafeRelativePath('../../etc/passwd')).toBe(false);
+    expect(isSafeRelativePath('C:\\Windows\\System32')).toBe(false);
+    expect(isValidAndroidPackageId('com.acme.expense')).toBe(true);
+    expect(isValidAndroidPackageId('invalidpkg')).toBe(false);
+    expect(sanitizeCsvCell('=cmd|"/C calc"!A0')).toBe('"\'=cmd|""/C calc""!A0"');
+    expect(sanitizeCsvCell(-42.5)).toBe('-42.5');
+
+    const cleaned = stripSecrets({
+      name: 'App',
+      apiKey: 'secret-123',
+      nested: { keystorePassword: 'pw', ok: true },
+    });
+    expect(cleaned).toEqual({ name: 'App', nested: { ok: true } });
+  });
+
+  it('migrates v0.9 project schemas and blocks prototype pollution', () => {
+    const legacy = {
+      schemaVersion: '0.9.0',
+      id: 'leg-1',
+      name: 'Legacy Expense',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      theme: 'dark',
+      apiKey: 'should-strip',
+      pages: [
+        {
+          id: 'p1',
+          name: 'Home',
+          slug: 'home',
+          rootComponentIds: ['b1'],
+          components: { b1: { templateId: 'ui.button', props: { label: 'Go' } } },
+        },
+      ],
+    };
+    const res = migrateProject(legacy);
+    expect(res.project.schemaVersion).toBe('1.0.0');
+    expect(res.project.theme.mode).toBe('dark');
+    expect(res.warnings.length).toBe(1);
+    expect((res.project as any).apiKey).toBeUndefined();
+
+    const malicious = JSON.parse('{"__proto__": {"polluted": true}, "pages": [{"name":"X"}]}');
+    expect(() => migrateProject(malicious)).toThrow(/Forbidden prototype key/);
+  });
+});
+
+describe('packages/core — command parser, interpreter & rollback', () => {
+  it('parses Section 6 DSL commands into structured commands and executes atomically', () => {
+    const script = `
+      CREATE_APP "Expense Manager"
+      ADD_PAGE "Dashboard"
+      ADD_PAGE "Expenses"
+      ADD_TEMPLATE "navigation.sidebar" TO "Dashboard" AS "sidebar_1"
+      ADD_TEMPLATE "dashboard.summary" TO "Dashboard" AS "sum_1"
+      ADD_TEMPLATE "chart.pie" TO "Dashboard" AS "pie_1"
+      ADD_TEMPLATE "data.table" TO "Expenses" AS "tbl_1"
+      ADD_TEMPLATE "form.expense" TO "Expenses" AS "frm_1"
+      ADD_TEMPLATE "ui.button" TO "Expenses" AS "button_001"
+      UPDATE_PROPERTY "button_001" label "Save expense"
+      SET_THEME "light"
+      SET_PRIMARY_COLOR "#2563EB"
+      SET_CURRENCY "VND"
+      ENABLE "local_storage"
+      ENABLE "export.csv"
+    `;
+    const parsed = parseCommandText(script);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.errors).toHaveLength(0);
+
+    const reg = createTestRegistry();
+    const base = createEmptyProject();
+    const exec = applyCommands(base, parsed.commands, reg);
+    expect(exec.ok).toBe(true);
+    expect(exec.rolledBack).toBe(false);
+    expect(exec.project.name).toBe('Expense Manager');
+    expect(exec.project.theme.currency).toBe('VND');
+    expect(exec.project.theme.primaryColor).toBe('#2563EB');
+    expect(exec.project.features).toContain('export.csv');
+    const expPage = exec.project.pages.find((p) => p.name === 'Expenses')!;
+    expect(expPage.components.button_001.props.label).toBe('Save expense');
+    expect(expPage.components.frm_1.templateId).toBe('data.crud_form');
+
+    const roundTrip = projectToCommandText(exec.project);
+    expect(roundTrip).toContain('CREATE_APP "Expense Manager"');
+    expect(roundTrip).toContain('SET_CURRENCY "VND"');
+    expect(commandsToText(exec.appliedCommands)).toContain('UPDATE_PROPERTY "button_001" label "Save expense"');
+  });
+
+  it('rolls back entire transaction when an invalid template or property is encountered', () => {
+    const reg = createTestRegistry();
+    const base = createEmptyProject({ name: 'Safe App' });
+    const exec = applyCommands(
+      base,
+      [
+        { operation: 'ADD_PAGE', name: 'Temporary Page' },
+        { operation: 'ADD_TEMPLATE', templateId: 'nonexistent.widget', page: 'Dashboard' },
+      ],
+      reg,
+    );
+    expect(exec.ok).toBe(false);
+    expect(exec.rolledBack).toBe(true);
+    expect(exec.project.pages.map((p) => p.name)).toEqual(['Dashboard']);
+    expect(exec.errors[0].message).toContain('Unknown template');
+  });
+
+  it('rejects unsupported property edits cleanly', () => {
+    const reg = createTestRegistry();
+    const base = createEmptyProject();
+    const step1 = applyCommands(
+      base,
+      [{ operation: 'ADD_TEMPLATE', templateId: 'ui.button', page: 'Dashboard', componentId: 'btn1' }],
+      reg,
+    );
+    const step2 = applyCommands(
+      step1.project,
+      [{ operation: 'UPDATE_PROPERTY', componentId: 'btn1', property: 'inventedProp', value: 'x' }],
+      reg,
+    );
+    expect(step2.ok).toBe(false);
+    expect(step2.rolledBack).toBe(true);
+    expect(step2.errors[0].message).toContain('Unsupported property');
+  });
+});
+
+describe('packages/core — DataEngine, actions & undo/redo', () => {
+  it('supports CRUD, validation, filtering, sorting, aggregations, CSV & backup/restore', () => {
+    const engine = new DataEngine({
+      namespace: 'test-expenses',
+      storage: new MemoryStorageAdapter(),
+      collections: [
+        {
+          id: 'expenses',
+          name: 'Expenses',
+          fields: [
+            { name: 'id', label: 'ID', type: 'string' },
+            { name: 'title', label: 'Title', type: 'string', required: true },
+            { name: 'amount', label: 'Amount', type: 'number', required: true, min: 0.01 },
+            { name: 'category', label: 'Category', type: 'select', options: ['Food', 'Transport', 'Utilities'] },
+          ],
+          seedData: [
+            { id: 'e1', title: 'Coffee', amount: 5, category: 'Food' },
+            { id: 'e2', title: 'Train', amount: 15, category: 'Transport' },
+          ],
+        },
+      ],
+    });
+
+    expect(engine.aggregate('expenses', 'amount', 'sum')).toBe(20);
+    expect(engine.aggregate('expenses', 'amount', 'avg')).toBe(10);
+
+    const bad = engine.createRecord('expenses', { title: '', amount: -5, category: 'Food' });
+    expect(bad.ok).toBe(false);
+
+    const good = engine.createRecord('expenses', { title: 'Lunch', amount: 25, category: 'Food' });
+    expect(good.ok).toBe(true);
+    expect(engine.aggregate('expenses', 'amount', 'sum')).toBe(45);
+
+    const grouped = engine.groupAggregate('expenses', 'category', 'amount', 'sum');
+    expect(grouped.find((g) => g.label === 'Food')?.value).toBe(30);
+
+    const filtered = engine.listRecords('expenses', { search: 'lunch', sortBy: 'amount', sortDir: 'desc' });
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].title).toBe('Lunch');
+
+    const csv = engine.exportCsv('expenses');
+    expect(csv).toContain('Coffee');
+    const backup = engine.exportBackupJson();
+    engine.resetToSeed();
+    expect(engine.listRecords('expenses')).toHaveLength(2);
+    expect(engine.restoreBackupJson(backup).ok).toBe(true);
+    expect(engine.listRecords('expenses')).toHaveLength(3);
+  });
+
+  it('evaluates conditions, executes action chains, and manages undo/redo history', () => {
+    expect(
+      evaluateCondition(
+        { leftSource: 'variable', leftKey: 'total', operator: 'gt', rightValue: 10 },
+        { variables: { total: 25 } },
+      ),
+    ).toBe(true);
+
+    const notifications: string[] = [];
+    let navigated = '';
+    const vars: Record<string, unknown> = {};
+    const runtime: RuntimeActionDispatcher = {
+      navigate: (p) => { navigated = p; },
+      openModal: () => {},
+      closeModal: () => {},
+      createRecord: () => ({ ok: true, record: { id: '1' } }),
+      updateRecord: () => ({ ok: true }),
+      deleteRecord: () => true,
+      getRecords: () => [],
+      aggregate: () => 100,
+      groupAggregate: () => [],
+      showNotification: (m) => { notifications.push(m); },
+      getVariable: (k) => vars[k],
+      setVariable: (k, v) => { vars[k] = v; },
+      exportCsv: () => '',
+      importCsv: () => ({ imported: 0, errors: [] }),
+      exportBackup: () => '',
+      restoreBackup: () => ({ ok: true }),
+      getSearchQuery: () => '',
+      setSearchQuery: () => {},
+      getFilter: () => null,
+      setFilter: () => {},
+      getSort: () => null,
+      setSort: () => {},
+      getPageIndex: () => 1,
+      setPageIndex: () => {},
+      getFormState: () => ({ title: 'Taxi', amount: 12 }),
+      setFormField: () => {},
+      resetForm: () => {},
+      triggerEvent: () => {},
+      executeActionStep: () => {},
+      isModalOpen: () => false,
+      currentUser: null,
+      login: async () => ({ ok: false }),
+      register: async () => ({ ok: false }),
+      logout: () => {},
+      ensureDemoUser: async () => {},
+      listAuthUsers: () => [],
+      cart: [],
+      wishlist: [],
+      appliedCoupon: null,
+      selectedProductId: null,
+      selectProduct: () => {},
+      addToCart: () => ({ ok: true }),
+      updateCartQuantity: () => {},
+      removeFromCart: () => {},
+      clearCart: () => {},
+      toggleWishlist: () => true,
+      applyCoupon: () => ({ ok: true }),
+      removeCoupon: () => {},
+      getCartTotals: () => ({ itemCount: 0, subtotal: 0, discount: 0, shipping: 0, tax: 0, total: 0, couponCode: null }),
+      placeOrder: () => ({ ok: true }),
+      updateOrderStatus: () => ({ ok: true }),
+      activePageId: 'page_1',
+      project: createEmptyProject(),
+      isDesignMode: false,
+    };
+
+    const res = executeActionSteps(
+      [
+        { id: 'a1', type: 'action.calculate_sum', params: { collectionId: 'expenses', field: 'amount', variable: 'totalExp' } },
+        { id: 'a2', type: 'action.show_notification', params: { message: 'Saved!' } },
+        { id: 'a3', type: 'action.navigate', params: { page: 'Dashboard' } },
+      ],
+      runtime,
+    );
+    expect(res.aborted).toBe(false);
+    expect(res.executed).toBe(3);
+    expect(vars.totalExp).toBe(100);
+    expect(notifications).toEqual(['Saved!']);
+    expect(navigated).toBe('Dashboard');
+
+    const p1 = createEmptyProject({ name: 'V1' });
+    const p2 = createEmptyProject({ name: 'V2' });
+    let hist = createHistoryState(p1);
+    hist = pushHistory(hist, p2);
+    expect(hist.present.name).toBe('V2');
+    hist = undoHistory(hist);
+    expect(hist.present.name).toBe('V1');
+    hist = redoHistory(hist);
+    expect(hist.present.name).toBe('V2');
+  });
+});
+
+describe('packages/core — AI template retrieval & validation', () => {
+  it('retrieves relevant templates and validates structured AI output safely', () => {
+    const reg = createTestRegistry();
+    const retrieved = retrieveRelevantTemplates('Add a pie chart and expense button', reg, 4);
+    expect(retrieved.length).toBeLessThanOrEqual(4);
+    expect(retrieved.some((t) => t.id === 'chart.pie')).toBe(true);
+
+    const project = createEmptyProject({ name: 'Expenses' });
+    const prompt = buildAiUserPrompt('Add a pie chart', project, reg);
+    expect(prompt).toContain('chart.pie');
+    expect(prompt).toContain('commandSchemas');
+    expect(AI_SYSTEM_INSTRUCTION).toContain('Never invent template IDs');
+
+    const validAiJson = JSON.stringify({
+      summary: 'Added a pie chart to Dashboard',
+      unsupported: [],
+      commands: [
+        { operation: 'ADD_TEMPLATE', templateId: 'chart.pie', page: 'Dashboard', componentId: 'pie_ai' },
+      ],
+    });
+    const okPlan = validateAiResponse(validAiJson, project, reg);
+    expect(okPlan.ok).toBe(true);
+    expect(okPlan.resultingProject.pages[0].components.pie_ai).toBeDefined();
+
+    // Synonym keys emitted by LLMs (e.g., pageId/properties, parentId without page, theme) normalize cleanly
+    const synonymAiJson = JSON.stringify({
+      summary: 'Added a button and switched theme',
+      commands: [
+        {
+          operation: 'ADD_TEMPLATE',
+          templateId: 'ui.button',
+          pageId: 'Dashboard',
+          id: 'syn_btn',
+          properties: { label: 'Export CSV' },
+        },
+        {
+          operation: 'SET_THEME',
+          theme: 'dark',
+        },
+      ],
+    });
+    const synPlan = validateAiResponse(synonymAiJson, project, reg);
+    expect(synPlan.ok).toBe(true);
+    expect(synPlan.resultingProject.pages[0].components.syn_btn.props.label).toBe('Export CSV');
+    expect(synPlan.resultingProject.theme.mode).toBe('dark');
+
+    // Infers page when parentId points to an existing container on a page
+    const withParent = validateAiResponse(
+      JSON.stringify({
+        summary: 'Add button inside container card',
+        commands: [
+          { operation: 'ADD_TEMPLATE', templateId: 'layout.card', page: 'Dashboard', componentId: 'card_1' },
+          { operation: 'ADD_TEMPLATE', templateId: 'ui.button', parentId: 'card_1', componentId: 'child_btn' },
+        ],
+      }),
+      project,
+      reg,
+    );
+    expect(withParent.ok).toBe(true);
+    expect(withParent.resultingProject.pages[0].components.child_btn.parentId).toBe('card_1');
+
+    // Missing page with no parentId still fails cleanly with readable diagnostic (not raw JSON array)
+    const missingPagePlan = validateAiResponse(
+      JSON.stringify({
+        summary: 'Missing page',
+        commands: [{ operation: 'ADD_TEMPLATE', templateId: 'ui.button' }],
+      }),
+      project,
+      reg,
+    );
+    expect(missingPagePlan.ok).toBe(false);
+    expect(missingPagePlan.errors[0]).toContain('page: Required');
+    expect(missingPagePlan.errors[0]).not.toContain('"code"');
+
+    const badAiJson = JSON.stringify({
+      summary: 'Invented template',
+      commands: [
+        { operation: 'ADD_TEMPLATE', templateId: 'game.physics_engine', page: 'Dashboard' },
+      ],
+    });
+    const badPlan = validateAiResponse(badAiJson, project, reg);
+    expect(badPlan.ok).toBe(false);
+    expect(badPlan.errors[0]).toContain('Unknown template');
+    expect(Object.keys(badPlan.resultingProject.pages[0].components)).toHaveLength(0);
+  });
+
+  it('hashes passwords with PBKDF2, seeds demo accounts, and authenticates users in LocalAuthEngine', async () => {
+    const storage = new MemoryStorageAdapter();
+    const auth = new LocalAuthEngine({ namespace: 'test-auth', storage });
+
+    await auth.ensureDemoUser({
+      name: 'Demo User',
+      email: 'demo@example.com',
+      password: 'Password123!',
+      role: 'user',
+    });
+
+    // Storage must NEVER hold plaintext password
+    const rawUsers = storage.getItem('tf_auth_test-auth_users') || '';
+    expect(rawUsers).toContain('demo@example.com');
+    expect(rawUsers).not.toContain('Password123!');
+
+    const badLogin = await auth.login('demo@example.com', 'WrongPass');
+    expect(badLogin.ok).toBe(false);
+    expect(auth.getCurrentUser()).toBeNull();
+
+    const okLogin = await auth.login('demo@example.com', 'Password123!');
+    expect(okLogin.ok).toBe(true);
+    expect(auth.getCurrentUser()?.email).toBe('demo@example.com');
+
+    auth.logout();
+    expect(auth.getCurrentUser()).toBeNull();
+
+    const regOk = await auth.register({
+      name: 'Alice',
+      email: 'alice@example.com',
+      password: 'SecretPassword',
+    });
+    expect(regOk.ok).toBe(true);
+    expect(auth.getCurrentUser()?.name).toBe('Alice');
+
+    const regDup = await auth.register({
+      name: 'Alice Clone',
+      email: 'alice@example.com',
+      password: 'SecretPassword',
+    });
+    expect(regDup.ok).toBe(false);
+
+    // Retriever boosts auth templates for login prompts
+    const authReg = new TemplateRegistry<string>();
+    authReg.register({
+      manifest: {
+        id: 'auth.login_form',
+        name: 'Login Form',
+        category: 'Auth',
+        description: 'Email and password login form with optional demo account',
+        version: '1.0.0',
+        platforms: ['web', 'android'],
+        dependencies: ['react'],
+        properties: {},
+      },
+      render: () => 'login',
+    });
+    const retrieved = retrieveRelevantTemplates('Add a Login page with a test account', authReg, 5);
+    expect(retrieved.some((t) => t.id === 'auth.login_form')).toBe(true);
+  });
+
+  it('manages cart, coupons, totals, wishlist, and atomic stock deduction in CommerceEngine', () => {
+    const storage = new MemoryStorageAdapter();
+    const dataEngine = new DataEngine({
+      namespace: 'ecom-test',
+      storage,
+      collections: [
+        {
+          id: 'products',
+          name: 'Products',
+          fields: [
+            { name: 'id', label: 'ID', type: 'string' },
+            { name: 'name', label: 'Name', type: 'string', required: true },
+            { name: 'price', label: 'Price', type: 'number', required: true },
+            { name: 'stock', label: 'Stock', type: 'number', required: true },
+          ],
+          seedData: [
+            { id: 'p1', name: 'Headphones', price: 100, stock: 3 },
+            { id: 'p2', name: 'Mouse', price: 25, stock: 5 },
+          ],
+        },
+        {
+          id: 'coupons',
+          name: 'Coupons',
+          fields: [
+            { name: 'id', label: 'ID', type: 'string' },
+            { name: 'code', label: 'Code', type: 'string', required: true },
+            { name: 'type', label: 'Type', type: 'select', options: ['percent', 'fixed'] },
+            { name: 'value', label: 'Value', type: 'number', required: true },
+            { name: 'minOrder', label: 'Min Order', type: 'number' },
+            { name: 'active', label: 'Active', type: 'boolean' },
+          ],
+          seedData: [
+            { id: 'c1', code: 'SAVE10', type: 'percent', value: 10, minOrder: 50, active: true },
+          ],
+        },
+        {
+          id: 'orders',
+          name: 'Orders',
+          fields: [
+            { name: 'id', label: 'ID', type: 'string' },
+            { name: 'orderNumber', label: 'Order #', type: 'string' },
+            { name: 'customerName', label: 'Customer', type: 'string' },
+            { name: 'customerEmail', label: 'Email', type: 'string' },
+            { name: 'shippingAddress', label: 'Address', type: 'string' },
+            { name: 'total', label: 'Total', type: 'number' },
+            { name: 'status', label: 'Status', type: 'string' },
+          ],
+          seedData: [],
+        },
+      ],
+    });
+
+    const commerce = new CommerceEngine({ dataEngine, namespace: 'ecom-test', storage });
+    expect(commerce.addToCart('p1', 4).ok).toBe(false); // Exceeds stock 3
+    expect(commerce.addToCart('p1', 2).ok).toBe(true);
+    expect(commerce.toggleWishlist('p1')).toBe(true);
+
+    expect(commerce.applyCoupon('save10').ok).toBe(true);
+    const totals = commerce.getCartTotals({ taxRate: 0.1, shippingFee: 10, freeShippingMin: 150 });
+    expect(totals.subtotal).toBe(200);
+    expect(totals.discount).toBe(20);
+    expect(totals.shipping).toBe(0); // 180 >= 150
+    expect(totals.tax).toBe(18);
+    expect(totals.total).toBe(198);
+
+    const orderRes = commerce.placeOrder({
+      customerName: 'John Buyer',
+      customerEmail: 'john@example.com',
+      shippingAddress: '123 Market St',
+      taxRate: 0.1,
+      shippingFee: 10,
+      freeShippingMin: 150,
+    });
+    expect(orderRes.ok).toBe(true);
+    expect(orderRes.order?.total).toBe(198);
+    expect(commerce.getCart()).toHaveLength(0);
+
+    // Product stock decremented atomically from 3 -> 1
+    const updatedP1 = dataEngine.listRecords('products').find((p) => p.id === 'p1')!;
+    expect(updatedP1.stock).toBe(1);
+
+    // Order status update works
+    expect(commerce.updateOrderStatus(String(orderRes.order?.id), 'Shipped').ok).toBe(true);
+    expect(dataEngine.listRecords('orders')[0].status).toBe('Shipped');
+
+    // Duplicate order submission with same idempotencyKey returns existing order without double-charging
+    commerce.addToCart('p2', 1);
+    const idemp1 = commerce.placeOrder({
+      customerName: 'John Buyer',
+      customerEmail: 'john@example.com',
+      shippingAddress: '123 Market St',
+      paymentMethod: 'Cash on Delivery',
+      idempotencyKey: 'chk-key-1',
+    });
+    expect(idemp1.ok).toBe(true);
+    expect(idemp1.duplicate).toBeUndefined();
+    const idemp2 = commerce.placeOrder({
+      customerName: 'John Buyer',
+      customerEmail: 'john@example.com',
+      shippingAddress: '123 Market St',
+      paymentMethod: 'Cash on Delivery',
+      idempotencyKey: 'chk-key-1',
+    });
+    expect(idemp2.ok).toBe(true);
+    expect(idemp2.duplicate).toBe(true);
+    expect(idemp2.order?.id).toBe(idemp1.order?.id);
+
+    // Store analytics distinguishes paid/shipped revenue from pending COD order
+    const analytics = commerce.getStoreAnalytics();
+    expect(analytics.totalOrders).toBe(2);
+    expect(analytics.paidOrders).toBe(1);
+    expect(analytics.pendingOrders).toBe(1);
+    expect(analytics.totalRevenue).toBe(198);
+    expect(analytics.pendingRevenue).toBeGreaterThan(0);
+  });
+
+  it('parses Section 6 E-Commerce shorthand DSL (CREATE_STORE, USE, SET, MOVE, REMOVE) and checks compatibility/lockfile', () => {
+    const reg = createTestRegistry();
+    reg.register({
+      manifest: {
+        id: 'ecom.product_catalog',
+        name: 'Product Grid',
+        category: 'Ecommerce',
+        description: 'Product grid',
+        version: '1.0.0',
+        platforms: ['web', 'android'],
+        dependencies: ['react'],
+        aliases: ['product.grid'],
+        requires: ['layout.card'],
+        incompatibleWith: ['chart.pie'],
+        properties: {
+          columns: { type: 'number', label: 'Columns', default: 3, min: 1, max: 6 },
+          showPrice: { type: 'boolean', label: 'Show Price', default: true },
+        },
+      },
+      render: () => 'grid',
+    });
+
+    const script = `
+      CREATE_STORE "My Fashion Shop"
+      USE theme.modern
+      USE layout.card
+      USE product.grid
+      SET currency "VND"
+      SET primary_color "#2563EB"
+      SET product.grid.columns 4
+      SET product.grid.show_price true
+      ENABLE guest_checkout
+      DISABLE product.wishlist
+    `;
+    const parsed = parseCommandText(script);
+    expect(parsed.valid).toBe(true);
+    const exec = applyCommands(createEmptyProject(), parsed.commands, reg);
+    expect(exec.ok).toBe(true);
+    expect(exec.project.name).toBe('My Fashion Shop');
+    expect(exec.project.theme.currency).toBe('VND');
+    expect(exec.project.theme.primaryColor).toBe('#2563EB');
+    expect(exec.project.features).toContain('guest_checkout');
+    const gridComp = Object.values(exec.project.pages[0].components).find(
+      (c) => c.templateId === 'ecom.product_catalog',
+    )!;
+    expect(gridComp.props.columns).toBe(4);
+    expect(gridComp.props.showPrice).toBe(true);
+
+    // Incompatible template is rejected cleanly
+    const conflictParsed = parseCommandText('USE chart.pie');
+    const conflictExec = applyCommands(exec.project, conflictParsed.commands, reg);
+    expect(conflictExec.ok).toBe(false);
+    expect(conflictExec.errors[0].message).toContain('incompatible');
+
+    const lock = reg.generateTemplateLock(exec.project);
+    expect(lock.lockfileVersion).toBe(1);
+    expect(lock.templates['ecom.product_catalog'].version).toBe('1.0.0');
+  });
+});

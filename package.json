@@ -1,0 +1,38 @@
+{
+  "name": "templateforge-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TemplateForge Studio - AI Template-Based App & Website Builder (plus legacy 2D Game Studio preserved at server.js)",
+  "main": "server.js",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "demo:seed": "node --env-file-if-exists=.env scripts/seed-demo-catalog.mjs",
+    "dsl:compile": "node scripts/compile-dsl.mjs",
+    "legacy:game-studio": "node server.js",
+    "dev": "concurrently -n server,agent,studio -c cyan,yellow,green \"npm run dev:server\" \"npm run dev:agent\" \"npm run dev:studio\"",
+    "dev:server": "npm --workspace=@templateforge/server run dev",
+    "dev:agent": "npm --workspace=@templateforge/build-agent run dev",
+    "dev:studio": "npm --workspace=@templateforge/studio run dev",
+    "build": "npm --workspace=@templateforge/core run build && npm --workspace=@templateforge/templates run build && npm --workspace=@templateforge/generator run build && npm --workspace=@templateforge/server run build && npm --workspace=@templateforge/build-agent run build && npm --workspace=@templateforge/studio run build",
+    "typecheck": "npm --workspace=@templateforge/core run typecheck && npm --workspace=@templateforge/templates run typecheck && npm --workspace=@templateforge/generator run typecheck && npm --workspace=@templateforge/server run typecheck && npm --workspace=@templateforge/build-agent run typecheck && npm --workspace=@templateforge/studio run typecheck",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.50.1",
+    "@types/node": "^22.13.4",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

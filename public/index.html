@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeepSeek 2D Game Coding Agents — Live Arcade IDE</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Top Studio Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">🎮</div>
+      <div>
+        <div class="brand-title">DeepSeek 2D Game Studio</div>
+        <div class="brand-subtitle">AUTONOMOUS 2D GAME CODING AGENTS • .ENV CONFIGURED</div>
+      </div>
+    </div>
+
+    <div class="project-bar">
+      <label class="bar-label" for="projectSelect">PROJECT</label>
+      <select id="projectSelect" class="studio-select"></select>
+      <button id="newProjectBtn" class="btn btn-secondary" title="Create a new 2D game project">＋ New Game</button>
+      <button id="exportHtmlBtn" class="btn btn-secondary" title="Export entire 2D game as a single standalone HTML file">⬇ Export HTML</button>
+    </div>
+
+    <div class="env-status-bar">
+      <div class="api-badge" id="apiStatusBadge" title="Loaded from .env">
+        <span class="dot connected" id="apiDot"></span>
+        <span id="apiKeyLabel">Loading .env...</span>
+      </div>
+
+      <div class="control-group">
+        <label class="bar-label" for="modelSelect">MODEL</label>
+        <select id="modelSelect" class="studio-select">
+          <option value="deepseek-flash">deepseek-flash</option>
+        </select>
+      </div>
+
+      <div class="control-group">
+        <label class="bar-label" for="agentModeSelect">AGENT MODE</label>
+        <select id="agentModeSelect" class="studio-select">
+          <option value="coder">⚡ Autonomous 2D Coder (Fast)</option>
+          <option value="team">🤖 3-Agent Team (Architect → Coder → QA)</option>
+          <option value="fixer">🔧 Feature &amp; Bug Patcher</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main 3-Pane IDE Workspace -->
+  <main class="workspace">
+    <!-- LEFT PANE: Coding Agent Console -->
+    <section class="pane pane-agent">
+      <div class="pane-header">
+        <div class="pane-title">
+          <span>🤖 DeepSeek Coding Agent Console</span>
+          <span class="agent-state-pill" id="agentStatePill">Ready</span>
+        </div>
+        <button id="clearChatBtn" class="btn-icon" title="Clear feed view">Clear View</button>
+      </div>
+
+      <!-- Starter Prompts Drawer -->
+      <div class="prompt-templates">
+        <div class="templates-label">QUICK 2D GAME AGENT MISSIONS:</div>
+        <div class="templates-grid">
+          <button class="tpl-chip" data-new="true" data-title="Galactic Wing 2D" data-genre="2D Space Shoot 'Em Up" data-prompt="Create a complete 2D Space Shooter game (900x540) with a player starfighter (WASD/Arrows + Space to fire), starfield parallax, 4 enemy wave types, weapon powerup drops (triple laser, plasma missiles, shield), boss battle with health bar, particle explosions, and procedural WebAudio laser/explosion sounds.">
+            🚀 New Space Shooter 2D
+          </button>
+          <button class="tpl-chip" data-new="true" data-title="Crypt Blade 2D" data-genre="2D Dungeon Crawler Action RPG" data-prompt="Build a complete 2D top-down Dungeon Crawler RPG (900x540) with procedural room tiles, hero with directional sword slash (Space/Click) and dash (Shift), skeleton & slime enemies, gold coins, health potions, key & locked boss door, minimap HUD, screen shake, and WebAudio synth effects.">
+            🗡️ New Dungeon Crawler 2D
+          </button>
+          <button class="tpl-chip" data-new="true" data-title="Mecha Jetpack Runner" data-genre="2D Endless Arcade Action" data-prompt="Create a 2D Cyberpunk Jetpack Mecha Runner (900x540) where holding Space/W/Click fires the jetpack thrusters, dodging rotating laser beams, homing missiles, collecting energy coins, activating plasma shield overdrive, with combo score multiplier and WebAudio synth effects.">
+            🦖 New Mecha Jetpack 2D
+          </button>
+          <button class="tpl-chip" data-new="false" data-prompt="Inspect the current 2D game code and add an epic Boss Battle system, a special Ultimate ability (triggered with Key E or Q) with a cooldown bar on the HUD, and juicy particle explosion effects.">
+            🔥 Add Boss &amp; Ultimate Skill
+          </button>
+          <button class="tpl-chip" data-new="false" data-prompt="Upgrade this 2D game with a powerup shop or new weapon upgrades, combo score multiplier, screen shake, and enhanced procedural sound effects.">
+            ⚡ Add Weapons &amp; Combo Juice
+          </button>
+        </div>
+      </div>
+
+      <!-- Agent Feed (Reasoning, Tool Calls, Output) -->
+      <div class="agent-feed" id="agentFeed">
+        <div class="welcome-card">
+          <div class="welcome-title">DeepSeek 2D Game Coding Agents Active</div>
+          <p>Connected to your <code>.env</code> DeepSeek API configuration. Ask the coding agents to build a brand-new 2D HTML5 Canvas game from scratch, or modify the active game project using real file &amp; syntax verification tools:</p>
+          <div class="tool-badges">
+            <span class="t-badge">plan_game_architecture</span>
+            <span class="t-badge">write_file</span>
+            <span class="t-badge">edit_file</span>
+            <span class="t-badge">read_file</span>
+            <span class="t-badge">generate_svg_sprite</span>
+            <span class="t-badge">validate_project</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Prompt Input Box -->
+      <div class="agent-Composer">
+        <textarea
+          id="agentPromptInput"
+          rows="3"
+          placeholder="Describe the 2D game you want to create, or ask the agent to add bosses, physics, levels, weapons, or fix bugs... (Ctrl+Enter to send)"
+        ></textarea>
+        <div class="composer-actions">
+          <span class="composer-hint">Ctrl + Enter to run agent</span>
+          <div class="composer-btns">
+            <button id="stopAgentBtn" class="btn btn-danger hidden">⏹ Stop Agent</button>
+            <button id="runAgentBtn" class="btn btn-primary">▶ Run Coding Agent</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CENTER PANE: Multi-File Code Editor & Architecture Blueprint -->
+    <section class="pane pane-editor">
+      <div class="pane-header">
+        <div class="center-tabs">
+          <button class="center-tab active" data-tab="code" id="tabBtnCode">📄 Code Editor</button>
+          <button class="center-tab" data-tab="arch" id="tabBtnArch">📐 2D Game Architecture</button>
+        </div>
+        <div class="editor-actions">
+          <span class="syntax-pill ok" id="syntaxStatusPill">✓ JS Syntax Valid</span>
+          <button id="addFileBtn" class="btn btn-xs btn-secondary" title="Create a new file in project">＋ File</button>
+          <button id="saveFileBtn" class="btn btn-xs btn-primary" title="Save & Hot-Reload Preview (Ctrl+S)">💾 Save &amp; Run</button>
+        </div>
+      </div>
+
+      <!-- File Tabs Bar -->
+      <div class="file-tabs" id="fileTabsBar"></div>
+
+      <!-- Code Editor View -->
+      <div class="editor-body" id="codeEditorView">
+        <div class="line-numbers" id="lineNumbers">1</div>
+        <textarea id="codeTextarea" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+      </div>
+
+      <!-- Game Architecture Blueprint View -->
+      <div class="arch-body hidden" id="archView"></div>
+    </section>
+
+    <!-- RIGHT PANE: Live 2D Game Arcade Preview & Telemetry -->
+    <section class="pane pane-preview">
+      <div class="pane-header">
+        <div class="pane-title">
+          <span>🕹️ Live 2D Game Sandbox</span>
+          <span class="fps-badge" id="fpsBadge">60 FPS</span>
+        </div>
+        <div class="preview-actions">
+          <button id="reloadPreviewBtn" class="btn btn-xs btn-secondary" title="Reload & Restart 2D Game">↻ Restart Game</button>
+          <button id="fullscreenPreviewBtn" class="btn btn-xs btn-secondary" title="Fullscreen Arcade Mode">⛶ Fullscreen</button>
+        </div>
+      </div>
+
+      <!-- Error Auto-Fix Banner (appears automatically if game throws runtime or syntax error) -->
+      <div class="error-autofix-banner hidden" id="errorBanner">
+        <div class="error-banner-text">
+          <strong>⚠ Error Detected:</strong>
+          <span id="errorBannerMsg"></span>
+        </div>
+        <button id="autoFixErrorBtn" class="btn btn-xs btn-danger">🤖 Auto-Fix with Agent</button>
+      </div>
+
+      <!-- Live Iframe Container -->
+      <div class="preview-stage" id="previewStage">
+        <iframe
+          id="gamePreviewIframe"
+          title="2D Game Live Sandbox"
+          sandbox="allow-scripts allow-same-origin allow-pointer-lock"
+        ></iframe>
+      </div>
+
+      <!-- Quick Controls Reference & Runtime Console -->
+      <div class="telemetry-drawer">
+        <div class="telemetry-header">
+          <div class="telemetry-tabs">
+            <button class="tele-tab active" data-tele="controls" id="teleBtnControls">🎮 Game Controls</button>
+            <button class="tele-tab" data-tele="console" id="teleBtnConsole">🖥 Runtime Console (<span id="consoleCount">0</span>)</button>
+          </div>
+          <button id="clearConsoleBtn" class="btn-icon">Clear</button>
+        </div>
+        <div class="telemetry-content" id="teleControlsPanel"></div>
+        <div class="telemetry-content hidden" id="teleConsolePanel"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal for Creating a New 2D Game Project -->
+  <div class="modal-backdrop hidden" id="newProjectModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Create New 2D Game Project</h3>
+        <button id="closeModalBtn" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label">Game Title</label>
+        <input type="text" id="newProjNameInput" class="studio-input" placeholder="e.g. Cyber Ninja 2D" value="Cyber Ninja 2D" />
+
+        <label class="field-label">2D Game Genre</label>
+        <select id="newProjGenreInput" class="studio-input">
+          <option value="2D Action Platformer">2D Action Platformer</option>
+          <option value="2D Space Shoot 'Em Up">2D Space Shoot 'Em Up</option>
+          <option value="2D Top-Down Roguelike Survivor">2D Top-Down Roguelike Survivor</option>
+          <option value="2D Dungeon Crawler RPG">2D Dungeon Crawler RPG</option>
+          <option value="2D Physics Puzzle / Arcade">2D Physics Puzzle / Arcade</option>
+          <option value="2D Tower Defense">2D Tower Defense</option>
+        </select>
+
+        <label class="field-label">Initial Coding Agent Prompt (Optional — leave filled to build immediately!)</label>
+        <textarea id="newProjPromptInput" class="studio-input" rows="3" placeholder="Describe the 2D game mechanics you want the DeepSeek coding agent to build...">Build a complete 2D Cyber Ninja platformer (900x540) with wall-jumping, shuriken throwing, katana slash, enemy samurai bots, parallax rooftops, particle effects, and WebAudio synth sounds.</textarea>
+      </div>
+      <div class="modal-footer">
+        <button id="createBlankOnlyBtn" class="btn btn-secondary">Create Blank Template</button>
+        <button id="createAndBuildBtn" class="btn btn-primary">🚀 Create &amp; Run Coding Agent</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
