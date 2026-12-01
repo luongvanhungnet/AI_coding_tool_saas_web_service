@@ -33,7 +33,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 | Status | ID | Title | Workspace(s) | Priority | Depends On | Parallel Group |
 | :---: | --- | --- | --- | :---: | --- | :---: |
-| [ ] | `T01` | Respect `.env` DeepSeek model/baseUrl & fix reasoning test budget | `apps/server` | P0 | — | `A` |
+| [x] | `T01` | Respect `.env` DeepSeek model/baseUrl & fix reasoning test budget | `apps/server` | P0 | — | `A` | `324dfa1` |
 | [ ] | `T02` | Reasoning token accounting & JSON-mode recovery in AI planner | `apps/server`, `packages/core` | P0 | `T01` | `A2` |
 | [ ] | `T03` | DeepSeek retry/backoff, `AbortSignal` cancellation & quota fairness | `apps/server`, `apps/studio` | P1 | `T01` | `A2` |
 | [ ] | `T04` | Structured audit diffing & bounded verification feedback payload | `apps/server`, `packages/core` | P1 | `T02` | `A3` |
@@ -60,7 +60,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ## Track A: DeepSeek AI Runtime & Studio Server
 
-### [ ] T01 — Respect `.env` DeepSeek model/baseUrl & fix reasoning test budget
+### [x] T01 — Respect `.env` DeepSeek model/baseUrl & fix reasoning test budget — `324dfa1`, 69 tests pass
 - **Workspace**: `apps/server`
 - **Priority**: P0 | **Depends On**: None | **Parallel Group**: `A`
 - **Target Files**:
