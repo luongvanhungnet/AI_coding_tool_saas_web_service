@@ -38,7 +38,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [ ] | `T03` | DeepSeek retry/backoff, `AbortSignal` cancellation & quota fairness | `apps/server`, `apps/studio` | P1 | `T01` | `A2` |
 | [ ] | `T04` | Structured audit diffing & bounded verification feedback payload | `apps/server`, `packages/core` | P1 | `T02` | `A3` |
 | [x] | `T05` | Ordered schema migration registry (`0.9.0` -> `1.0.0` -> `1.1.0`) | `packages/core` | P1 | — | `B` | (2567ad0, core 16 tests, 81 total) |
-| [ ] | `T06` | Static DSL linter (`lintCommandScript`) & `compile-dsl --check` | `packages/core`, `scripts/` | P1 | — | `B` |
+| [x] | `T06` | Static DSL linter (`lintCommandScript`) & `compile-dsl --check` | `packages/core`, `scripts/` | P1 | — | `B` | commit a7bd313, 84 tests |
 | [ ] | `T07` | Deterministic DSL round-trip for advanced e-commerce features | `packages/core` | P1 | `T06` | `B2` |
 | [ ] | `T08` | Multi-currency minor-unit & rounding-policy hardening | `packages/core` | P1 | — | `B` |
 | [ ] | `T09` | Idempotent SQLite migration runner in exported full-stack stores | `packages/generator` | P0 | — | `C` |
@@ -181,7 +181,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T06 — Static DSL linter (`lintCommandScript`) & `compile-dsl --check`
+### [x] T06 — Static DSL linter (`lintCommandScript`) & `compile-dsl --check` — commit a7bd313, 84 tests pass
 - **Workspace**: `packages/core`, `scripts/`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `B`
 - **Target Files**:
