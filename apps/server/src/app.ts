@@ -146,7 +146,7 @@ const GenerateBodySchema = z.object({
 });
 
 export async function createServer(options: ServerOptions): Promise<{ app: FastifyInstance; db: StudioDatabase }> {
-  const db = new StudioDatabase(options.dataDir);
+  const db = new StudioDatabase(options.dataDir, { defaultModel: options.envModel, defaultBaseUrl: options.envBaseUrl });
   const demoCatalog = createDemoCatalog(options.demoDatabaseUrl);
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   const envApiKey = options.envApiKey ?? process.env.DEEPSEEK_API_KEY ?? '';
@@ -190,7 +190,9 @@ export async function createServer(options: ServerOptions): Promise<{ app: Fasti
       dailyRequestLimit: settings.dailyRequestLimit,
       requestsToday: db.getRequestsTodayCount(),
       totalTokensUsed: usage.totalTokens,
-      availableModels: ['deepseek-chat', 'deepseek-reasoner'],
+      availableModels: Array.from(
+        new Set(['deepseek-flash', 'deepseek-chat', 'deepseek-reasoner', 'deepseek-v4-pro', settings.model].filter(Boolean)),
+      ),
     };
   };
 
@@ -232,7 +234,7 @@ export async function createServer(options: ServerOptions): Promise<{ app: Fasti
         body: JSON.stringify({
           model: settings.model,
           messages: [{ role: 'user', content: 'Reply with OK' }],
-          max_tokens: 5,
+          max_tokens: 64,
         }),
       });
       const latencyMs = Date.now() - start;
@@ -243,6 +245,25 @@ export async function createServer(options: ServerOptions): Promise<{ app: Fasti
           latencyMs,
           model: settings.model,
           message: `DeepSeek responded with HTTP ${resp.status}: ${text.slice(0, 200)}`,
+        });
+      }
+      let payload: any = null;
+      try {
+        payload = await resp.json();
+      } catch {
+        payload = null;
+      }
+      const msg = payload?.choices?.[0]?.message;
+      const hasText =
+        msg &&
+        ((typeof msg.content === 'string' && msg.content.trim().length > 0) ||
+          (typeof msg.reasoning_content === 'string' && msg.reasoning_content.trim().length > 0));
+      if (!hasText) {
+        return reply.status(502).send({
+          ok: false,
+          latencyMs,
+          model: settings.model,
+          message: 'DeepSeek returned an empty or malformed completion payload.',
         });
       }
       return {

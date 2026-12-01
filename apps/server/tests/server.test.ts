@@ -17,6 +17,52 @@ describe('apps/server — Fastify + SQLite + DeepSeek integration', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it('seeds fresh DB from env model/baseUrl and keeps PUT overrides across restarts', async () => {
+    const first = await createServer({ dataDir: tmpDir, envApiKey: '', envModel: 'deepseek-flash', envBaseUrl: 'https://example.test' });
+    try {
+      const cfg = (await first.app.inject({ method: 'GET', url: '/api/ai/config' })).json();
+      expect(cfg.model).toBe('deepseek-flash');
+      expect(cfg.baseUrl).toBe('https://example.test');
+      expect(cfg.availableModels).toEqual(expect.arrayContaining(['deepseek-flash', 'deepseek-chat', 'deepseek-reasoner', 'deepseek-v4-pro']));
+      await first.app.inject({ method: 'PUT', url: '/api/ai/config', payload: { model: 'deepseek-reasoner' } });
+    } finally {
+      await first.app.close();
+    }
+    const second = await createServer({ dataDir: tmpDir, envApiKey: '', envModel: 'deepseek-flash', envBaseUrl: 'https://example.test' });
+    try {
+      const cfg = (await second.app.inject({ method: 'GET', url: '/api/ai/config' })).json();
+      expect(cfg.model).toBe('deepseek-reasoner');
+    } finally {
+      await second.app.close();
+    }
+  });
+
+  it('POST /api/ai/test handles reasoning, empty and malformed payloads', async () => {
+    const run = async (body: () => Response) => {
+      let sent: any;
+      const { app } = await createServer({
+        dataDir: fs.mkdtempSync(path.join(tmpDir, 't-')),
+        envApiKey: 'sk-test-key',
+        fetchImpl: async (_u, init) => {
+          sent = JSON.parse(String(init?.body));
+          return body();
+        },
+      });
+      try {
+        const res = await app.inject({ method: 'POST', url: '/api/ai/test' });
+        return { res, sent };
+      } finally {
+        await app.close();
+      }
+    };
+    const ok = await run(() => Response.json({ choices: [{ message: { content: '', reasoning_content: 'thinking' } }] }));
+    expect(ok.res.statusCode).toBe(200);
+    expect(ok.sent.max_tokens).toBe(64);
+    expect((await run(() => Response.json({ choices: [{ message: { content: '' } }] }))).res.statusCode).toBe(502);
+    expect((await run(() => Response.json({}))).res.statusCode).toBe(502);
+    expect((await run(() => new Response('nope', { status: 200 }))).res.statusCode).toBe(502);
+  });
+
   it('rejects commands outside the requested build stage', async () => {
     const project = createEmptyProject();
     const { app } = await createServer({

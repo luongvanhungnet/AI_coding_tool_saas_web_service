@@ -38,8 +38,13 @@ export class StudioDatabase {
   private db: DatabaseSync;
   private dataDir: string;
 
-  constructor(dataDir: string) {
+  private defaultModel: string;
+  private defaultBaseUrl: string;
+
+  constructor(dataDir: string, defaults: { defaultModel?: string; defaultBaseUrl?: string } = {}) {
     this.dataDir = dataDir;
+    this.defaultModel = defaults.defaultModel?.trim() || 'deepseek-chat';
+    this.defaultBaseUrl = defaults.defaultBaseUrl?.trim() || 'https://api.deepseek.com';
     fs.mkdirSync(dataDir, { recursive: true });
     const dbPath = path.join(dataDir, 'studio.sqlite');
     this.db = new DatabaseSync(dbPath);
@@ -87,9 +92,9 @@ export class StudioDatabase {
       this.db
         .prepare(
           `INSERT INTO ai_settings (id, encrypted_api_key, model, base_url, enabled, daily_limit, use_env_fallback, updated_at)
-           VALUES (1, NULL, 'deepseek-chat', 'https://api.deepseek.com', 1, 100, 1, ?)`,
+           VALUES (1, NULL, ?, ?, 1, 100, 1, ?)`,
         )
-        .run(new Date().toISOString());
+        .run(this.defaultModel, this.defaultBaseUrl, new Date().toISOString());
     }
   }
 
