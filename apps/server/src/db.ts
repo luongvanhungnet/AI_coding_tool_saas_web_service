@@ -22,6 +22,8 @@ export interface AiRequestHistoryItem {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
   status: 'ok' | 'rejected' | 'error';
   commandCount: number;
   errorMessage: string | null;
@@ -86,6 +88,14 @@ export class StudioDatabase {
         updated_at TEXT NOT NULL
       );
     `);
+
+    const aiCols = (this.db.prepare('PRAGMA table_info(ai_requests)').all() as Array<{ name: string }>).map((c) => c.name);
+    if (!aiCols.includes('reasoning_tokens')) {
+      this.db.exec('ALTER TABLE ai_requests ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!aiCols.includes('cached_tokens')) {
+      this.db.exec('ALTER TABLE ai_requests ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0');
+    }
 
     const existing = this.db.prepare('SELECT id FROM ai_settings WHERE id = 1').get();
     if (!existing) {
@@ -186,8 +196,8 @@ export class StudioDatabase {
     const dateKey = item.createdAt.slice(0, 10);
     this.db
       .prepare(
-        `INSERT INTO ai_requests (id, created_at, date_key, prompt, model, prompt_tokens, completion_tokens, total_tokens, status, command_count, error_message)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO ai_requests (id, created_at, date_key, prompt, model, prompt_tokens, completion_tokens, total_tokens, reasoning_tokens, cached_tokens, status, command_count, error_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         item.id,
@@ -198,6 +208,8 @@ export class StudioDatabase {
         item.promptTokens,
         item.completionTokens,
         item.totalTokens,
+        item.reasoningTokens ?? 0,
+        item.cachedTokens ?? 0,
         item.status,
         item.commandCount,
         item.errorMessage,
@@ -216,13 +228,17 @@ export class StudioDatabase {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    reasoningTokens: number;
+    cachedTokens: number;
   } {
     const row = this.db
       .prepare(
         `SELECT COUNT(*) AS requests,
                 COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
                 COALESCE(SUM(completion_tokens), 0) AS completionTokens,
-                COALESCE(SUM(total_tokens), 0) AS totalTokens
+                COALESCE(SUM(total_tokens), 0) AS totalTokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoningTokens,
+                COALESCE(SUM(cached_tokens), 0) AS cachedTokens
          FROM ai_requests`,
       )
       .get() as Record<string, number>;
@@ -231,13 +247,15 @@ export class StudioDatabase {
       promptTokens: Number(row.promptTokens ?? 0),
       completionTokens: Number(row.completionTokens ?? 0),
       totalTokens: Number(row.totalTokens ?? 0),
+      reasoningTokens: Number(row.reasoningTokens ?? 0),
+      cachedTokens: Number(row.cachedTokens ?? 0),
     };
   }
 
   listAiHistory(limit = 30): AiRequestHistoryItem[] {
     const rows = this.db
       .prepare(
-        `SELECT id, created_at, date_key, prompt, model, prompt_tokens, completion_tokens, total_tokens, status, command_count, error_message
+        `SELECT id, created_at, date_key, prompt, model, prompt_tokens, completion_tokens, total_tokens, reasoning_tokens, cached_tokens, status, command_count, error_message
          FROM ai_requests ORDER BY created_at DESC LIMIT ?`,
       )
       .all(limit) as Array<Record<string, unknown>>;
@@ -251,6 +269,8 @@ export class StudioDatabase {
       promptTokens: Number(r.prompt_tokens ?? 0),
       completionTokens: Number(r.completion_tokens ?? 0),
       totalTokens: Number(r.total_tokens ?? 0),
+      reasoningTokens: Number(r.reasoning_tokens ?? 0),
+      cachedTokens: Number(r.cached_tokens ?? 0),
       status: String(r.status) as 'ok' | 'rejected' | 'error',
       commandCount: Number(r.command_count ?? 0),
       errorMessage: r.error_message ? String(r.error_message) : null,

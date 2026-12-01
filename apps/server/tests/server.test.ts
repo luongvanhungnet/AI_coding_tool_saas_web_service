@@ -335,6 +335,39 @@ describe('apps/server — Fastify + SQLite + DeepSeek integration', () => {
     }
   });
 
+  it('persists reasoning/cached tokens and retries without response_format on 400', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      if (bodies.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'response_format unavailable' } }), { status: 400 });
+      }
+      const content = '```json\n' + JSON.stringify({ summary: 'Dark', unsupported: [], script: 'SET mode dark' }) + '\n```';
+      return new Response(JSON.stringify({
+        choices: [{ message: { content } }],
+        usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150, prompt_cache_hit_tokens: 64, completion_tokens_details: { reasoning_tokens: 30 } },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    const { app } = await createServer({ dataDir: tmpDir, fetchImpl: mockFetch, envApiKey: 'sk-test-env-key' });
+    try {
+      const res = await app.inject({
+        method: 'POST', url: '/api/ai/generate',
+        payload: { instruction: 'Switch to dark mode', project: createEmptyProject({ name: 'P' }) },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(bodies).toHaveLength(2);
+      expect(bodies[0].response_format).toEqual({ type: 'json_object' });
+      expect(bodies[1].response_format).toBeUndefined();
+      const hist = (await app.inject({ method: 'GET', url: '/api/ai/history' })).json();
+      expect(hist.totals.reasoningTokens).toBe(30);
+      expect(hist.totals.cachedTokens).toBe(64);
+      expect(hist.items[0].reasoningTokens).toBe(30);
+      expect(hist.items[0].cachedTokens).toBe(64);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('persists sanitized projects in SQLite and strips any accidental secret keys', async () => {
     const { app } = await createServer({ dataDir: tmpDir });
     try {

@@ -364,6 +364,13 @@ describe('packages/core — AI template retrieval & validation', () => {
       ],
     });
     const okPlan = validateAiResponse(validAiJson, project, reg);
+    const fencedPlan = validateAiResponse('```json\n' + validAiJson + '\n```', project, reg);
+    expect(fencedPlan.ok).toBe(true);
+    expect(fencedPlan.commands).toHaveLength(1);
+    expect(validateAiResponse('Sure! Here you go:\n```json\n' + validAiJson + '\n```', project, reg).ok).toBe(false);
+    expect(validateAiResponse('```json\n' + validAiJson + '\n```\n```json\n' + validAiJson + '\n```', project, reg).ok).toBe(false);
+    expect(validateAiResponse('```json\n{"summary": "x",\n```', project, reg).ok).toBe(false);
+    expect(validateAiResponse('```json\n{"summary": 5, "commands": "x"}\n```', project, reg).ok).toBe(false);
     expect(okPlan.ok).toBe(true);
     expect(okPlan.resultingProject.pages[0].components.pie_ai).toBeDefined();
 
