@@ -70,7 +70,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T35` | Deterministic `generateAppFiles()` hash & zero-placeholder-import audit | `packages/generator` | P2 | `T14`, `T33` | `I2` | commit ce1d0d0, 18 generator / 266 total |
 | [x] | `T36` | CompleteProject templates (`15` presets) schema & DSL lint suite | `packages/templates`, `packages/core` | P1 | `T15` | `J` | commit ee8132f, 107 templates / 282 total |
 | [x] | `T37` | Studio store undo/redo, selection reset & dirty-state unit tests | `apps/studio` | P1 | `T18` | `J` | commit 0d37b3e, 8 store / 290 total |
-| [ ] | `T38` | Preview namespace isolation & store reset collision guard | `apps/studio` | P1 | — | `J` |
+| [x] | `T38` | Preview namespace isolation & store reset collision guard | `apps/studio` | P1 | — | `J` | commit dd2c184, 12 storage / 293 total |
 | [ ] | `T39` | Safe download & ZIP export filename sanitization + secret guard | `apps/studio` | P1 | `T15` | `J2` |
 | [ ] | `T40` | DataManager & CommandEditor inline validation & CSV/JSON import guard | `apps/studio` | P2 | `T37` | `J2` |
 | [ ] | `T41` | Build-agent pairing token rotation, constant-time auth & lockout | `apps/build-agent` | P0 | `T19` | `K` |
@@ -903,7 +903,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T38 — Preview namespace isolation & store reset collision guard
+### [x] T38 — Preview namespace isolation & store reset collision guard — commit dd2c184, 12 storage / 293 total pass
 - **Workspace**: `apps/studio`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `J`
 - **Target Files**:
