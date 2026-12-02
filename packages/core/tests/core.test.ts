@@ -8,14 +8,19 @@ import {
   UnsafeExpressionError,
   applyCommands,
   buildAiUserPrompt,
+  canRedoHistory,
+  canUndoHistory,
+  clearHistory,
   commandsToText,
   CommerceEngine,
   createEmptyProject,
   createHistoryState,
   DataEngine,
+  DEFAULT_HISTORY_MAX_ENTRIES,
   evaluateCondition,
   executeActionSteps,
   formatCommandMarkdown,
+  HistoryManager,
   interpolateTemplate,
   isSafeRelativePath,
   isSafeUrl,
@@ -1295,5 +1300,265 @@ describe('packages/core — action engine recursion guard, safe eval & trace log
       status: 'executed',
       depth: 2,
     });
+  });
+});
+
+describe('packages/core — HistoryManager snapshot compaction & bounded stack cap', () => {
+  const fixedTs = '2026-01-01T00:00:00.000Z';
+  const makeProject = (name: string, label = 'Click') => {
+    const p = createEmptyProject({ id: 'hist_proj', name });
+    p.createdAt = fixedTs;
+    p.updatedAt = fixedTs;
+    p.pages[0].components.btn_1 = {
+      id: 'btn_1',
+      templateId: 'ui.button',
+      templateVersion: '1.0.0',
+      props: { label, color: '#2563EB' },
+      parentId: null,
+      childIds: [],
+      events: [],
+    };
+    p.pages[0].rootComponentIds = ['btn_1'];
+    return p;
+  };
+
+  it('enforces default maxEntries (50) and custom bounded ring-buffer eviction in O(1)', () => {
+    expect(DEFAULT_HISTORY_MAX_ENTRIES).toBe(50);
+
+    // Default cap of 50
+    const defaultMgr = new HistoryManager(makeProject('V0'));
+    expect(defaultMgr.maxEntries).toBe(50);
+    expect(defaultMgr.canUndo).toBe(false);
+    expect(defaultMgr.canRedo).toBe(false);
+
+    for (let i = 1; i <= 75; i += 1) {
+      expect(defaultMgr.push(makeProject(`V${i}`))).toBe(true);
+    }
+    expect(defaultMgr.undoCount).toBe(50);
+    expect(defaultMgr.present.name).toBe('V75');
+
+    // Undo all 50 retained frames (V74 down to V25); V0..V24 were evicted
+    let lastName = defaultMgr.present.name;
+    let steps = 0;
+    while (defaultMgr.canUndo) {
+      const prev = defaultMgr.undo();
+      expect(prev).not.toBeNull();
+      lastName = prev!.name;
+      steps += 1;
+    }
+    expect(steps).toBe(50);
+    expect(lastName).toBe('V25');
+    expect(defaultMgr.undo()).toBeNull();
+    expect(defaultMgr.canUndo).toBe(false);
+    expect(defaultMgr.canRedo).toBe(true);
+    expect(defaultMgr.redoCount).toBe(50);
+
+    // Custom small cap with many wrap-arounds
+    const smallMgr = new HistoryManager(makeProject('S0'), { maxEntries: 3 });
+    for (let i = 1; i <= 12; i += 1) {
+      smallMgr.push(makeProject(`S${i}`));
+    }
+    expect(smallMgr.undoCount).toBe(3);
+    expect(smallMgr.present.name).toBe('S12');
+    expect(smallMgr.undo()?.name).toBe('S11');
+    expect(smallMgr.undo()?.name).toBe('S10');
+    expect(smallMgr.undo()?.name).toBe('S9');
+    expect(smallMgr.canUndo).toBe(false);
+    expect(smallMgr.undo()).toBeNull();
+
+    // Redo back up and verify order
+    expect(smallMgr.redo()?.name).toBe('S10');
+    expect(smallMgr.redo()?.name).toBe('S11');
+    expect(smallMgr.redo()?.name).toBe('S12');
+    expect(smallMgr.canRedo).toBe(false);
+    expect(smallMgr.redo()).toBeNull();
+
+    // Zero cap keeps present updated without storing undo entries
+    const zeroMgr = new HistoryManager(makeProject('Z0'), 0);
+    expect(zeroMgr.maxEntries).toBe(0);
+    expect(zeroMgr.push(makeProject('Z1'))).toBe(true);
+    expect(zeroMgr.present.name).toBe('Z1');
+    expect(zeroMgr.canUndo).toBe(false);
+    expect(zeroMgr.undoCount).toBe(0);
+
+    // Cap of 1 retains only the single most recent prior frame in both class and functional APIs
+    const oneMgr = new HistoryManager(makeProject('O0'), 1);
+    oneMgr.push(makeProject('O1'));
+    oneMgr.push(makeProject('O2'));
+    expect(oneMgr.undoCount).toBe(1);
+    expect(oneMgr.undo()?.name).toBe('O1');
+    expect(oneMgr.canUndo).toBe(false);
+
+    let oneHist = createHistoryState(makeProject('O0'), 1);
+    oneHist = pushHistory(oneHist, makeProject('O1'));
+    oneHist = pushHistory(oneHist, makeProject('O2'));
+    expect(oneHist.past.map((p) => p.name)).toEqual(['O1']);
+  });
+
+  it('skips consecutive identical snapshots (including reordered keys) and clears redo on new mutations', () => {
+    const p1 = makeProject('V1', 'Save');
+    const mgr = new HistoryManager(p1, { maxEntries: 10 });
+
+    // Identical snapshot is skipped
+    expect(mgr.push(makeProject('V1', 'Save'))).toBe(false);
+    expect(mgr.canUndo).toBe(false);
+    expect(mgr.undoCount).toBe(0);
+
+    // Identical snapshot with reordered object keys is also deduplicated
+    const reordered = makeProject('V1', 'Save');
+    reordered.pages[0].components.btn_1.props = { color: '#2563EB', label: 'Save' };
+    expect(mgr.push(reordered)).toBe(false);
+    expect(mgr.undoCount).toBe(0);
+
+    // Distinct mutations push normally
+    expect(mgr.push(makeProject('V2', 'Update'))).toBe(true);
+    expect(mgr.push(makeProject('V3', 'Publish'))).toBe(true);
+    expect(mgr.undoCount).toBe(2);
+
+    // Undo once so redo stack has V3
+    expect(mgr.undo()?.name).toBe('V2');
+    expect(mgr.canUndo).toBe(true);
+    expect(mgr.canRedo).toBe(true);
+    expect(mgr.redoCount).toBe(1);
+
+    // Pushing a no-op identical to current present (V2) must NOT wipe redo stack
+    expect(mgr.push(makeProject('V2', 'Update'))).toBe(false);
+    expect(mgr.canRedo).toBe(true);
+    expect(mgr.redoCount).toBe(1);
+
+    // Pushing a genuinely new mutation (V4) clears the redo stack
+    expect(mgr.push(makeProject('V4', 'Branch'))).toBe(true);
+    expect(mgr.canRedo).toBe(false);
+    expect(mgr.redoCount).toBe(0);
+    expect(mgr.redo()).toBeNull();
+    expect(mgr.undoCount).toBe(2);
+    expect(mgr.undo()?.name).toBe('V2');
+    expect(mgr.undo()?.name).toBe('V1');
+  });
+
+  it('returns deep-cloned snapshots from present, undo, and redo so caller mutations never corrupt stored frames', () => {
+    const p1 = makeProject('V1', 'Original 1');
+    const p2 = makeProject('V2', 'Original 2');
+    const mgr = new HistoryManager(p1);
+
+    // Mutating original input after constructor must not corrupt stored V1
+    p1.name = 'Mutated Input 1';
+    p1.pages[0].components.btn_1.props.label = 'Corrupted Input 1';
+    expect(mgr.present.name).toBe('V1');
+    expect(mgr.present.pages[0].components.btn_1.props.label).toBe('Original 1');
+
+    // Mutating snapshot returned by present getter must not corrupt internal state
+    const currentView = mgr.present;
+    currentView.name = 'Mutated Present View';
+    currentView.pages[0].components.btn_1.props.label = 'Corrupted Present View';
+    expect(mgr.present.name).toBe('V1');
+    expect(mgr.present.pages[0].components.btn_1.props.label).toBe('Original 1');
+
+    // Push p2 then mutate p2 externally
+    mgr.push(p2);
+    p2.name = 'Mutated Input 2';
+    p2.pages[0].components.btn_1.props.label = 'Corrupted Input 2';
+    expect(mgr.present.name).toBe('V2');
+
+    // Undo to V1 and mutate returned snapshot deeply
+    const undone = mgr.undo()!;
+    expect(undone.name).toBe('V1');
+    undone.name = 'Mutated Undo';
+    undone.pages[0].components.btn_1.props.label = 'Corrupted Undo';
+
+    // Redo to V2 and mutate returned snapshot deeply
+    const redone = mgr.redo()!;
+    expect(redone.name).toBe('V2');
+    redone.name = 'Mutated Redo';
+    redone.pages[0].components.btn_1.props.label = 'Corrupted Redo';
+
+    // Re-verifying both frames via undo/redo confirms zero corruption
+    const undoneAgain = mgr.undo()!;
+    expect(undoneAgain.name).toBe('V1');
+    expect(undoneAgain.pages[0].components.btn_1.props.label).toBe('Original 1');
+
+    const redoneAgain = mgr.redo()!;
+    expect(redoneAgain.name).toBe('V2');
+    expect(redoneAgain.pages[0].components.btn_1.props.label).toBe('Original 2');
+  });
+
+  it('maintains accurate canUndo/canRedo invariants across push, undo, redo, clear, and functional helpers', () => {
+    const mgr = new HistoryManager(makeProject('A'));
+    expect(mgr.canUndo).toBe(false);
+    expect(mgr.canRedo).toBe(false);
+
+    mgr.push(makeProject('B'));
+    expect(mgr.canUndo).toBe(true);
+    expect(mgr.canRedo).toBe(false);
+
+    mgr.push(makeProject('C'));
+    mgr.undo();
+    expect(mgr.canUndo).toBe(true);
+    expect(mgr.canRedo).toBe(true);
+
+    // clear() resets both stacks while preserving present
+    mgr.clear();
+    expect(mgr.canUndo).toBe(false);
+    expect(mgr.canRedo).toBe(false);
+    expect(mgr.undoCount).toBe(0);
+    expect(mgr.redoCount).toBe(0);
+    expect(mgr.present.name).toBe('B');
+    expect(mgr.push(makeProject('B'))).toBe(false);
+
+    // clear(nextPresent) resets both stacks and replaces present
+    mgr.push(makeProject('D'));
+    expect(mgr.canUndo).toBe(true);
+    mgr.clear(makeProject('Fresh'));
+    expect(mgr.canUndo).toBe(false);
+    expect(mgr.canRedo).toBe(false);
+    expect(mgr.present.name).toBe('Fresh');
+
+    // toState / fromState round-trip preserves stacks and cap
+    mgr.push(makeProject('F2'));
+    mgr.push(makeProject('F3'));
+    mgr.undo();
+    const exported = mgr.toState();
+    expect(exported.past.map((p) => p.name)).toEqual(['Fresh']);
+    expect(exported.present.name).toBe('F2');
+    expect(exported.future.map((p) => p.name)).toEqual(['F3']);
+
+    const restored = HistoryManager.fromState(exported);
+    expect(restored.canUndo).toBe(true);
+    expect(restored.canRedo).toBe(true);
+    expect(restored.redo()?.name).toBe('F3');
+    expect(restored.undo()?.name).toBe('F2');
+    expect(restored.undo()?.name).toBe('Fresh');
+    expect(restored.canUndo).toBe(false);
+
+    // Functional HistoryState helpers enforce deduplication, cap, clear, and flags
+    let hist = createHistoryState(makeProject('H0'), 2);
+    expect(canUndoHistory(hist)).toBe(false);
+    expect(canRedoHistory(hist)).toBe(false);
+
+    // No-op push returns identical reference
+    const sameRef = pushHistory(hist, makeProject('H0'));
+    expect(sameRef).toBe(hist);
+
+    hist = pushHistory(hist, makeProject('H1'));
+    hist = pushHistory(hist, makeProject('H2'));
+    hist = pushHistory(hist, makeProject('H3'));
+    expect(hist.past.map((p) => p.name)).toEqual(['H1', 'H2']);
+    expect(canUndoHistory(hist)).toBe(true);
+    expect(canRedoHistory(hist)).toBe(false);
+
+    hist = undoHistory(hist);
+    expect(hist.present.name).toBe('H2');
+    expect(canRedoHistory(hist)).toBe(true);
+
+    // No-op push in functional API also preserves redo stack
+    const noopAfterUndo = pushHistory(hist, makeProject('H2'));
+    expect(noopAfterUndo).toBe(hist);
+    expect(canRedoHistory(noopAfterUndo)).toBe(true);
+
+    // Clear functional history
+    const cleared = clearHistory(hist);
+    expect(canUndoHistory(cleared)).toBe(false);
+    expect(canRedoHistory(cleared)).toBe(false);
+    expect(cleared.present.name).toBe('H2');
   });
 });
