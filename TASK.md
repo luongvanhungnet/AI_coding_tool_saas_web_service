@@ -40,7 +40,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T05` | Ordered schema migration registry (`0.9.0` -> `1.0.0` -> `1.1.0`) | `packages/core` | P1 | — | `B` | (2567ad0, core 16 tests, 81 total) |
 | [x] | `T06` | Static DSL linter (`lintCommandScript`) & `compile-dsl --check` | `packages/core`, `scripts/` | P1 | — | `B` | commit a7bd313, 84 tests |
 | [x] | `T07` | Deterministic DSL round-trip for advanced e-commerce features | `packages/core` | P1 | `T06` | `B2` | commit af92dfc, 22 core tests / 87 total |
-| [ ] | `T08` | Multi-currency minor-unit & rounding-policy hardening | `packages/core` | P1 | — | `B` |
+| [x] | `T08` | Multi-currency minor-unit & rounding-policy hardening | `packages/core` | P1 | — | `B` | commit 198ff3c, 11 sales / 33 core+sales / 94 total |
 | [ ] | `T09` | Idempotent SQLite migration runner in exported full-stack stores | `packages/generator` | P0 | — | `C` |
 | [ ] | `T10` | Structured JSON logging, redaction & `/api/health/ready` in exports | `packages/generator` | P1 | `T09` | `C2` |
 | [ ] | `T11` | Cross-platform `backup.mjs` & `restore.mjs` with SHA-256 verification | `packages/generator` | P1 | `T09` | `C2` |
@@ -231,7 +231,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T08 — Multi-currency minor-unit & rounding-policy hardening
+### [x] T08 — Multi-currency minor-unit & rounding-policy hardening — commit 198ff3c, 11 sales / 33 core+sales / 94 total pass
 - **Workspace**: `packages/core`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `B`
 - **Target Files**:
