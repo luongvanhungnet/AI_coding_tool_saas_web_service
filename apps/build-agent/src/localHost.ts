@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 
 export interface HostedSiteInfo {
@@ -30,17 +29,15 @@ const MIME_TYPES: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-function getLanIpv4Addresses(): string[] {
-  const nets = os.networkInterfaces();
-  const out: string[] = [];
-  for (const entries of Object.values(nets)) {
-    for (const info of entries || []) {
-      if (info.family === 'IPv4' && !info.internal) {
-        out.push(info.address);
-      }
-    }
+function resolveAsset(root: string, requested: string): string | undefined {
+  const target = path.resolve(root, '.' + requested);
+  if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile()) return undefined;
+  const canonical = fs.realpathSync(target);
+  const relative = path.relative(root, canonical);
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    throw new Error('Forbidden');
   }
-  return out;
+  return canonical;
 }
 
 export class LocalHostingManager {
@@ -58,33 +55,47 @@ export class LocalHostingManager {
 
     await this.stop(options.projectId);
 
-    const allowLan = Boolean(options.allowLan);
-    const bindHost = allowLan ? '0.0.0.0' : '127.0.0.1';
-    const rootDir = path.resolve(options.distDir);
-
+    if (options.allowLan) throw new Error('Local hosting is available on loopback only.');
+    if (fs.lstatSync(options.distDir).isSymbolicLink()) throw new Error('Path traversal through a symlink blocked.');
+    const bindHost = '127.0.0.1';
+    const rootDir = fs.realpathSync(options.distDir);
     const server = http.createServer((req, res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      let requested: string;
       try {
-        const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${options.port}`);
-        let reqPath = decodeURIComponent(reqUrl.pathname);
-        if (reqPath === '/') reqPath = '/index.html';
-        const safeRel = reqPath.replace(/^\/+/, '');
-        let targetFile = path.resolve(rootDir, safeRel);
-        const rel = path.relative(rootDir, targetFile);
-        if (rel.startsWith('..') || path.isAbsolute(rel)) {
-          res.statusCode = 403;
-          res.end('Forbidden');
+        requested = decodeURIComponent((req.url ?? '/').split('?')[0]);
+      } catch {
+        res.writeHead(400).end('Invalid request path');
+        return;
+      }
+      if (!requested.startsWith('/') || requested.includes('\\') || requested.includes('\0') ||
+          requested.split('/').includes('..')) {
+        res.writeHead(403).end('Forbidden');
+        return;
+      }
+      try {
+        const target = resolveAsset(rootDir, requested)
+          ?? (path.extname(requested) ? undefined : resolveAsset(rootDir, '/index.html'));
+        if (!target) {
+          res.writeHead(404).end('Not found');
           return;
         }
-        if (!fs.existsSync(targetFile) || fs.statSync(targetFile).isDirectory()) {
-          targetFile = path.join(rootDir, 'index.html');
-        }
-        const ext = path.extname(targetFile).toLowerCase();
+        const ext = path.extname(target).toLowerCase();
         res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream');
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        fs.createReadStream(targetFile).pipe(res);
-      } catch {
-        res.statusCode = 500;
-        res.end('Internal Error');
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        const stream = fs.createReadStream(target);
+        stream.once('error', () => {
+          if (res.headersSent) res.destroy();
+          else res.writeHead(500).end('Could not read file');
+        });
+        res.once('close', () => stream.destroy());
+        stream.pipe(res);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Forbidden') res.writeHead(403).end('Forbidden');
+        else res.writeHead(500).end('Internal Error');
       }
     });
 
@@ -99,17 +110,11 @@ export class LocalHostingManager {
     const address = server.address();
     const actualPort = typeof address === 'object' && address ? address.port : options.port;
     const urls = [`http://127.0.0.1:${actualPort}`];
-    if (allowLan) {
-      for (const ip of getLanIpv4Addresses()) {
-        urls.push(`http://${ip}:${actualPort}`);
-      }
-    }
-
     const info: HostedSiteInfo = {
       projectId: options.projectId,
       port: actualPort,
       host: bindHost,
-      allowLan,
+      allowLan: false,
       urls,
       distDir: rootDir,
       startedAt: new Date().toISOString(),
@@ -123,6 +128,7 @@ export class LocalHostingManager {
     if (!entry) return false;
     await new Promise<void>((resolve) => {
       entry.server.close(() => resolve());
+      entry.server.closeAllConnections();
     });
     this.servers.delete(projectId);
     return true;

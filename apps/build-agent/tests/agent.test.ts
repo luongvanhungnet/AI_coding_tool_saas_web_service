@@ -1,9 +1,11 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadOrCreatePairingToken, verifyBearerToken } from '../src/auth.js';
 import { pruneOldWorkspaces, resolveSandboxedWorkspace, writeSandboxedFiles } from '../src/workspace.js';
+import { LocalHostingManager } from '../src/localHost.js';
 import { createBuildAgent } from '../src/app.js';
 import { BuildAgentError, BuildQueue, type BuildResult } from '../src/builder.js';
 import {
@@ -149,6 +151,41 @@ describe('apps/build-agent — pairing auth, sandboxing, env detection, build qu
     expect(fs.existsSync(active)).toBe(true);
     expect(fs.existsSync(stale)).toBe(false);
     expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  it('serves static assets and client routes, rejects traversal, and releases its port', async () => {
+    for (const name of ['index.html', 'app.js', 'app.css', 'app.svg', 'app.json']) {
+      fs.writeFileSync(path.join(tmpRoot, name), name);
+    }
+    const hosting = new LocalHostingManager();
+    const agent = new http.Agent({ keepAlive: true });
+    const site = await hosting.start({ projectId: 'test', port: 0, distDir: tmpRoot });
+    const get = (requestPath: string) => new Promise<http.IncomingMessage>((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port: site.port, path: requestPath, agent }, res => {
+        res.resume();
+        res.on('end', () => resolve(res));
+      }).on('error', reject);
+    });
+    try {
+      for (const [file, type] of Object.entries({
+        'app.js': 'application/javascript', 'app.css': 'text/css', 'app.svg': 'image/svg+xml', 'app.json': 'application/json',
+      })) {
+        const response = await get('/' + file);
+        expect(response.statusCode).toBe(200);
+        expect(response.headers['content-type']).toContain(type);
+        expect(response.headers['x-content-type-options']).toBe('nosniff');
+      }
+      expect((await get('/settings/profile')).headers['content-type']).toContain('text/html');
+      expect((await get('/missing.js')).statusCode).toBe(404);
+      expect((await get('/%2e%2e/outside')).statusCode).toBe(403);
+      await hosting.stop('test');
+      await expect(hosting.start({ projectId: 'test', port: site.port, distDir: tmpRoot })).resolves.toMatchObject({
+        port: site.port, host: '127.0.0.1',
+      });
+    } finally {
+      agent.destroy();
+      await hosting.stopAll();
+    }
   });
 
   it('blocks path traversal (ERR_PATH_TRAVERSAL) in build and hosting requests and serves static dist via local hosting', async () => {
