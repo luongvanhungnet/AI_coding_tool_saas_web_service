@@ -77,6 +77,10 @@ node scripts/verify-all.mjs --skip-e2e --json
 | Flag | Effect |
 |---|---|
 | `--json` | Emits a deterministic JSON report (`schemaVersion`, `ok`, `exitCode`, `totalDurationMs`, `summary`, and per-stage `stages[]`) to stdout |
+| `--only <stages>` | Runs a comma-separated list of stage IDs. `legacy` is an alias for `legacy-syntax` |
+| `--skip <stages>` | Excludes the named stage IDs |
+| `--markdown` | Prints a Markdown report |
+| `--assert-clean` | Requires an empty Git porcelain status before and after the run |
 | `--skip-e2e` | Skips Stage 6 (`npm run test:e2e`) and marks it `skipped` in the report |
 | `--keep-temp` | Preserves the OS temporary directory created during Stage 5 instead of removing it in `finally` |
 | `--continue-on-error` | Executes remaining stages after a failure so all stage statuses are collected before exiting non-zero |

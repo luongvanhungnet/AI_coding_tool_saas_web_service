@@ -11,7 +11,7 @@
  *   npm run verify:agent -- [--json] [--skip-e2e] [--keep-temp] [--continue-on-error]
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, stat, symlink } from 'node:fs/promises';
 import net from 'node:net';
@@ -40,6 +40,10 @@ const USAGE_TEXT = `Usage: node scripts/verify-all.mjs [options]
 Options:
   --json               Emit a deterministic JSON verification report to stdout
   --skip-e2e           Skip Stage 6 (Playwright E2E tests)
+  --only <stages>      Run only the comma-separated stage IDs
+  --skip <stages>      Skip the comma-separated stage IDs
+  --markdown           Emit a Markdown report to stdout
+  --assert-clean       Require a clean working tree before and after verification
   --keep-temp          Preserve OS temp directories created during Stage 5
   --continue-on-error  Run remaining stages even if an earlier stage fails
   -h, --help           Show this help message
@@ -55,8 +59,26 @@ export function parseCliArgs(argv) {
   };
   const unknown = [];
 
-  for (const arg of argv) {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
     switch (arg) {
+      case '--only':
+      case '--skip': {
+        const value = argv[index + 1];
+        if (!value || value.startsWith('-')) {
+          unknown.push(`${arg} requires stage IDs`);
+          break;
+        }
+        flags[arg.slice(2)] = value.split(',').map(stage => stage.trim());
+        index += 1;
+        break;
+      }
+      case '--markdown':
+        flags.markdown = true;
+        break;
+      case '--assert-clean':
+        flags.assertClean = true;
+        break;
       case '--json':
         flags.json = true;
         break;
@@ -882,6 +904,13 @@ async function main() {
     return;
   }
 
+  const stageName = name => name === 'legacy' ? 'legacy-syntax' : name;
+  const selected = new Set((flags.only ?? STAGES.map(stage => stage.id)).map(stageName));
+  const skipped = new Set((flags.skip ?? []).map(stageName));
+  const invalid = [...new Set([...selected, ...skipped])].filter(id => !STAGES.some(stage => stage.id === id));
+  if (invalid.length) unknown.push(`Unknown stage(s): ${invalid.map(id => id || '(empty)').join(', ')}`);
+  if (flags.markdown && flags.json) unknown.push('--markdown cannot be combined with --json');
+
   if (unknown.length > 0) {
     const message = `Unknown argument(s): ${unknown.join(', ')}`;
     if (flags.json) {
@@ -895,10 +924,36 @@ async function main() {
     return;
   }
 
-  const report = await runVerificationHarness(flags);
+  const gitStatus = () => execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], {
+    cwd: REPO_ROOT, encoding: 'utf8',
+  });
+  const assertClean = (before, after) => {
+    if (before === after && !after) return;
+    throw new Error(before !== after ? 'Git working tree changed during verification.' : 'Git working tree is dirty.');
+  };
+  const stages = STAGES.filter(stage => selected.has(stage.id) && !skipped.has(stage.id));
+  let report;
+  try {
+    const before = flags.assertClean ? gitStatus() : '';
+    if (flags.assertClean) assertClean(before, before);
+    report = await runVerificationHarness(flags, { stages, log: flags.markdown ? () => {} : console.log });
+    if (flags.assertClean) assertClean(before, gitStatus());
+  } catch (error) {
+    report = { ...report, schemaVersion: '1.0.0', ok: false, exitCode: 1, error: error.message };
+  }
 
   if (flags.json) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else if (flags.markdown) {
+    const escape = value => String(value).replaceAll('|', '&#124;').replace(/[\r\n]+/g, ' ');
+    console.log(`# Verification ${report.ok ? 'passed' : 'failed'}\n`);
+    if (report.error) console.log(escape(report.error) + '\n');
+    console.log('| Stage | Status | Duration (ms) | Summary |\n| --- | --- | ---: | --- |');
+    for (const stage of report.stages ?? []) {
+      console.log(`| ${stage.id} | ${stage.status} | ${stage.durationMs} | ${escape(stage.summary)} |`);
+    }
+  } else if (report.error) {
+    console.error(report.error);
   } else {
     const overall = report.ok ? 'PASSED' : 'FAILED';
     console.log(
