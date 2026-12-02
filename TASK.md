@@ -67,7 +67,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T32` | Exported support ticket lifecycle, rate limiting & admin reply workflow | `packages/generator` | P1 | `T09` | `I` | commit 4a1e538, 12 generator / 255 total |
 | [x] | `T33` | Store SEO emitter XML escaping, canonical URLs & JSON-LD validation | `packages/generator` | P1 | — | `I` | commit cea4708, 15 generator / 258 total |
 | [x] | `T34` | Auth companion PBKDF2 constant-time verify & session revocation | `packages/generator`, `packages/core` | P1 | `T10` | `I2` | commit fc36b72, 55 core+storeSecurity / 263 total |
-| [ ] | `T35` | Deterministic `generateAppFiles()` hash & zero-placeholder-import audit | `packages/generator` | P2 | `T14`, `T33` | `I2` |
+| [x] | `T35` | Deterministic `generateAppFiles()` hash & zero-placeholder-import audit | `packages/generator` | P2 | `T14`, `T33` | `I2` | commit ce1d0d0, 18 generator / 266 total |
 | [ ] | `T36` | CompleteProject templates (`15` presets) schema & DSL lint suite | `packages/templates`, `packages/core` | P1 | `T15` | `J` |
 | [ ] | `T37` | Studio store undo/redo, selection reset & dirty-state unit tests | `apps/studio` | P1 | `T18` | `J` |
 | [ ] | `T38` | Preview namespace isolation & store reset collision guard | `apps/studio` | P1 | — | `J` |
@@ -842,7 +842,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T35 — Deterministic `generateAppFiles()` hash & zero-placeholder-import audit
+### [x] T35 — Deterministic `generateAppFiles()` hash & zero-placeholder-import audit — commit ce1d0d0, 18 generator / 266 total pass
 - **Workspace**: `packages/generator`
 - **Priority**: P2 | **Depends On**: `T14`, `T33` | **Parallel Group**: `I2`
 - **Target Files**:
