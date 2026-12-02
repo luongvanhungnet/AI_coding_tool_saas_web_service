@@ -49,7 +49,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T14` | OpenAPI 3.1 contract emission & live route conformance tests | `packages/generator` | P2 | `T10`, `T13` | `C3` | commit 09769bf, 5 openApi / 109 total |
 | [x] | `T15` | Eliminate 1.46 MB Studio bundle bloat (replace `lucide-react` wildcard) | `packages/templates`, `apps/studio` | P1 | — | `D` | commit 619f86e, 5 templates / 110 total |
 | [ ] | `T16` | Automated Playwright accessibility & keyboard navigation suite | `apps/studio`, `tests/e2e` | P1 | — | `D` |
-| [ ] | `T17` | 100-template render smoke test & Studio-vs-Generator parity audit | `packages/templates`, `packages/generator` | P1 | `T15` | `D2` |
+| [x] | `T17` | 100-template render smoke test & Studio-vs-Generator parity audit | `packages/templates`, `packages/generator` | P1 | `T15` | `D2` | commit d4e6fce, 101 templates+generator / 200 total |
 | [ ] | `T18` | IndexedDB versioned migration, quota recovery & export secret guard | `apps/studio` | P2 | `T05` | `D2` |
 | [ ] | `T19` | Cross-platform `build-agent` SDK detection, build queue & error codes | `apps/build-agent` | P1 | — | `E` |
 | [ ] | `T20` | Unified agent verification harness (`scripts/verify-all.mjs --json`) | `scripts/`, root | P0 | `T06`, `T09`, `T10`, `T15` | `F` |
@@ -428,7 +428,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T17 — 100-template render smoke test & Studio-vs-Generator parity audit
+### [x] T17 — 100-template render smoke test & Studio-vs-Generator parity audit — `d4e6fce`, 101 templates+generator / 200 total tests pass
 - **Workspace**: `packages/templates`, `packages/generator`
 - **Priority**: P1 | **Depends On**: `T15` | **Parallel Group**: `D2`
 - **Target Files**:
