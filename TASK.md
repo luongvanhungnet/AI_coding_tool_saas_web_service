@@ -68,7 +68,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T33` | Store SEO emitter XML escaping, canonical URLs & JSON-LD validation | `packages/generator` | P1 | — | `I` | commit cea4708, 15 generator / 258 total |
 | [x] | `T34` | Auth companion PBKDF2 constant-time verify & session revocation | `packages/generator`, `packages/core` | P1 | `T10` | `I2` | commit fc36b72, 55 core+storeSecurity / 263 total |
 | [x] | `T35` | Deterministic `generateAppFiles()` hash & zero-placeholder-import audit | `packages/generator` | P2 | `T14`, `T33` | `I2` | commit ce1d0d0, 18 generator / 266 total |
-| [ ] | `T36` | CompleteProject templates (`15` presets) schema & DSL lint suite | `packages/templates`, `packages/core` | P1 | `T15` | `J` |
+| [x] | `T36` | CompleteProject templates (`15` presets) schema & DSL lint suite | `packages/templates`, `packages/core` | P1 | `T15` | `J` | commit ee8132f, 107 templates / 282 total |
 | [ ] | `T37` | Studio store undo/redo, selection reset & dirty-state unit tests | `apps/studio` | P1 | `T18` | `J` |
 | [ ] | `T38` | Preview namespace isolation & store reset collision guard | `apps/studio` | P1 | — | `J` |
 | [ ] | `T39` | Safe download & ZIP export filename sanitization + secret guard | `apps/studio` | P1 | `T15` | `J2` |
@@ -864,7 +864,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ## Track J: Templates, Studio UI & State Management (`packages/templates`, `apps/studio`)
 
-### [ ] T36 — CompleteProject templates (`15` presets) schema & DSL lint suite
+### [x] T36 — CompleteProject templates (`15` presets) schema & DSL lint suite — commit ee8132f, 107 templates / 282 total pass
 - **Workspace**: `packages/templates`, `packages/core`
 - **Priority**: P1 | **Depends On**: `T15` | **Parallel Group**: `J`
 - **Target Files**:
