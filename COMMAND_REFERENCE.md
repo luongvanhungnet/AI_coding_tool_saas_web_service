@@ -59,6 +59,11 @@ DISABLE product.wishlist
 
 ## 3. CLI & Agent Verification Commands
 
+### Documentation consistency
+
+Run `npm run docs:check` to validate root npm script coverage and local Markdown links. Use
+`npm run docs:check -- --json` for a machine-readable report.
+
 ### Unified Verification Harness (`npm run verify:agent`)
 
 Run all repository quality gates in a single deterministic command (`scripts/verify-all.mjs`):
