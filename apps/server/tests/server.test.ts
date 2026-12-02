@@ -510,6 +510,267 @@ describe('apps/server — Demo catalog idempotency & seed-demo-catalog CLI', () 
   });
 });
 
+describe('apps/server — Body size limits, CORS allowlist & AI history pagination bounds', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-server-hardening-test-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('rejects oversized JSON payloads over the 1 MB default bodyLimit with HTTP 413', async () => {
+    const { app } = await createServer({ dataDir: tmpDir, envApiKey: '' });
+    try {
+      // > 1 MiB JSON payload on POST /api/ai/generate and PUT /api/projects/:id
+      const oversizedString = 'a'.repeat(1024 * 1024 + 4096);
+      const generateRes = await app.inject({
+        method: 'POST',
+        url: '/api/ai/generate',
+        headers: { 'content-type': 'application/json' },
+        payload: JSON.stringify({ instruction: 'hello', project: { blob: oversizedString } }),
+      });
+      expect(generateRes.statusCode).toBe(413);
+
+      const projectRes = await app.inject({
+        method: 'PUT',
+        url: '/api/projects/oversized_project',
+        headers: { 'content-type': 'application/json' },
+        payload: JSON.stringify({ id: 'oversized_project', name: 'Huge', blob: oversizedString }),
+      });
+      expect(projectRes.statusCode).toBe(413);
+
+      // Normal payload under 1 MiB still succeeds
+      const okProject = createEmptyProject({ id: 'normal_project', name: 'Normal App' });
+      const okRes = await app.inject({
+        method: 'PUT',
+        url: '/api/projects/normal_project',
+        payload: okProject,
+      });
+      expect(okRes.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('enforces strict CORS origin allowlist for Studio dev/preview origins and rejects disallowed origins cleanly', async () => {
+    const { app } = await createServer({ dataDir: tmpDir, envApiKey: '' });
+    try {
+      // Allowed Studio dev & preview origins receive reflected Access-Control-Allow-Origin + Vary: Origin
+      for (const allowedOrigin of [
+        'http://localhost:5173',
+        'http://127.0.0.1:5173',
+        'http://localhost:4173',
+        'http://127.0.0.1:4173',
+      ]) {
+        const res = await app.inject({
+          method: 'GET',
+          url: '/api/health',
+          headers: { origin: allowedOrigin },
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['access-control-allow-origin']).toBe(allowedOrigin);
+        expect(String(res.headers.vary || '')).toMatch(/Origin/i);
+
+        // Preflight OPTIONS succeeds for allowed origins
+        const preflight = await app.inject({
+          method: 'OPTIONS',
+          url: '/api/ai/config',
+          headers: {
+            origin: allowedOrigin,
+            'access-control-request-method': 'PUT',
+          },
+        });
+        expect(preflight.statusCode).toBe(204);
+        expect(preflight.headers['access-control-allow-origin']).toBe(allowedOrigin);
+        expect(String(preflight.headers['access-control-allow-methods'] || '')).toContain('PUT');
+      }
+
+      // Requests without an Origin header (CLI / server-to-server / direct tests) are permitted without ACAO header
+      const noOriginRes = await app.inject({ method: 'GET', url: '/api/health' });
+      expect(noOriginRes.statusCode).toBe(200);
+      expect(noOriginRes.headers['access-control-allow-origin']).toBeUndefined();
+
+      // Disallowed origins (external, prefix-spoofed, null, trailing path) are rejected cleanly with 403 and no ACAO header
+      for (const disallowedOrigin of [
+        'https://evil.example',
+        'http://localhost.evil.example',
+        'http://127.0.0.1.evil.example:5173',
+        'http://localhost:5173/evil',
+        'null',
+      ]) {
+        const res = await app.inject({
+          method: 'GET',
+          url: '/api/ai/config',
+          headers: { origin: disallowedOrigin },
+        });
+        expect(res.statusCode, `Expected 403 for origin ${disallowedOrigin}`).toBe(403);
+        expect(res.headers['access-control-allow-origin']).toBeUndefined();
+
+        const preflight = await app.inject({
+          method: 'OPTIONS',
+          url: '/api/ai/config',
+          headers: {
+            origin: disallowedOrigin,
+            'access-control-request-method': 'PUT',
+          },
+        });
+        expect(preflight.statusCode, `Expected 403 preflight for origin ${disallowedOrigin}`).toBe(403);
+        expect(preflight.headers['access-control-allow-origin']).toBeUndefined();
+      }
+
+      // State-mutating PUT from disallowed origin is blocked before handler runs
+      const blockedPut = await app.inject({
+        method: 'PUT',
+        url: '/api/ai/config',
+        headers: { origin: 'https://evil.example' },
+        payload: { model: 'hijacked-model' },
+      });
+      expect(blockedPut.statusCode).toBe(403);
+      const afterBlockedPut = (await app.inject({ method: 'GET', url: '/api/ai/config' })).json();
+      expect(afterBlockedPut.model).not.toBe('hijacked-model');
+    } finally {
+      await app.close();
+    }
+
+    // Explicitly configured allowedOrigins permits only the configured Studio origin (and ignores wildcards)
+    const customDir = fs.mkdtempSync(path.join(tmpDir, 'custom-cors-'));
+    const custom = await createServer({
+      dataDir: customDir,
+      envApiKey: '',
+      allowedOrigins: ['https://studio.preview.example', '*'],
+    });
+    try {
+      const okCustom = await custom.app.inject({
+        method: 'GET',
+        url: '/api/health',
+        headers: { origin: 'https://studio.preview.example' },
+      });
+      expect(okCustom.statusCode).toBe(200);
+      expect(okCustom.headers['access-control-allow-origin']).toBe('https://studio.preview.example');
+
+      const rejectedDefault = await custom.app.inject({
+        method: 'GET',
+        url: '/api/health',
+        headers: { origin: 'http://localhost:5173' },
+      });
+      expect(rejectedDefault.statusCode).toBe(403);
+      expect(rejectedDefault.headers['access-control-allow-origin']).toBeUndefined();
+    } finally {
+      await custom.app.close();
+    }
+  });
+
+  it('clamps limit (1..100, default 20) and offset (>= 0) on StudioDatabase.listAiHistory() and GET /api/ai/history without exposing raw API keys', async () => {
+    const rawSecretKey = 'sk-never-leak-history-secret-424242';
+    const { app, db } = await createServer({
+      dataDir: tmpDir,
+      envApiKey: '',
+      fetchImpl: async () =>
+        new Response(`Upstream failure echoing ${rawSecretKey} and Bearer ${rawSecretKey}`, { status: 401 }),
+    });
+    try {
+      // Save user key and confirm /api/ai/config does not expose it
+      const putCfg = await app.inject({
+        method: 'PUT',
+        url: '/api/ai/config',
+        payload: { apiKey: rawSecretKey },
+      });
+      expect(putCfg.statusCode).toBe(200);
+      expect(putCfg.body).not.toContain(rawSecretKey);
+
+      // Trigger an upstream error that echoes the secret key; verify error history redacts it
+      const failedGen = await app.inject({
+        method: 'POST',
+        url: '/api/ai/generate',
+        payload: { instruction: 'Trigger error redaction check', project: createEmptyProject() },
+      });
+      expect(failedGen.statusCode).toBe(502);
+      expect(failedGen.body).not.toContain(rawSecretKey);
+
+      // Seed 125 synthetic history items with distinct ordered timestamps
+      const baseMs = Date.parse('2026-01-01T00:00:00.000Z');
+      for (let i = 1; i <= 125; i++) {
+        db.recordAiRequest({
+          id: `hist_${String(i).padStart(3, '0')}`,
+          createdAt: new Date(baseMs + i * 1000).toISOString(),
+          prompt: `Prompt #${i}`,
+          model: 'deepseek-chat',
+          promptTokens: 10,
+          completionTokens: 5,
+          totalTokens: 15,
+          reasoningTokens: 0,
+          cachedTokens: 0,
+          status: 'ok',
+          commandCount: 1,
+          errorMessage: null,
+        });
+      }
+
+      // Direct DB method clamping: default 20, max 100, min 1, negative offset -> 0
+      expect(db.listAiHistory()).toHaveLength(20);
+      expect(db.listAiHistory(500)).toHaveLength(100);
+      expect(db.listAiHistory(0)).toHaveLength(1);
+      expect(db.listAiHistory(-25, -10)).toHaveLength(1);
+      expect(db.listAiHistory(5, 0).map((r) => r.id)).not.toEqual(db.listAiHistory(5, 5).map((r) => r.id));
+
+      // HTTP GET /api/ai/history default pagination -> limit 20, offset 0
+      const defaultRes = await app.inject({ method: 'GET', url: '/api/ai/history' });
+      expect(defaultRes.statusCode).toBe(200);
+      expect(defaultRes.body).not.toContain(rawSecretKey);
+      const defaultJson = defaultRes.json();
+      expect(defaultJson.items).toHaveLength(20);
+      expect(defaultJson.pagination).toEqual({ limit: 20, offset: 0, maxLimit: 100 });
+      expect(defaultJson.totals.requests).toBe(126);
+
+      // Upper bound clamped to 100
+      const maxRes = await app.inject({ method: 'GET', url: '/api/ai/history?limit=9999&offset=0' });
+      expect(maxRes.statusCode).toBe(200);
+      expect(maxRes.json().items).toHaveLength(100);
+      expect(maxRes.json().pagination).toEqual({ limit: 100, offset: 0, maxLimit: 100 });
+
+      // Lower bound clamped to 1 and negative offset clamped to 0
+      const minRes = await app.inject({ method: 'GET', url: '/api/ai/history?limit=-50&offset=-100' });
+      expect(minRes.statusCode).toBe(200);
+      expect(minRes.json().items).toHaveLength(1);
+      expect(minRes.json().pagination).toEqual({ limit: 1, offset: 0, maxLimit: 100 });
+
+      // Non-numeric limit/offset fall back cleanly to defaults (limit 20, offset 0)
+      const nanRes = await app.inject({ method: 'GET', url: '/api/ai/history?limit=notanumber&offset=oops' });
+      expect(nanRes.statusCode).toBe(200);
+      expect(nanRes.json().items).toHaveLength(20);
+      expect(nanRes.json().pagination).toEqual({ limit: 20, offset: 0, maxLimit: 100 });
+
+      // Valid non-overlapping pagination slice with offset
+      const page1 = (await app.inject({ method: 'GET', url: '/api/ai/history?limit=10&offset=0' })).json();
+      const page2 = (await app.inject({ method: 'GET', url: '/api/ai/history?limit=10&offset=10' })).json();
+      expect(page1.items).toHaveLength(10);
+      expect(page2.items).toHaveLength(10);
+      const page1Ids = new Set(page1.items.map((i: { id: string }) => i.id));
+      for (const item of page2.items as Array<{ id: string }>) {
+        expect(page1Ids.has(item.id)).toBe(false);
+      }
+
+      // Offset beyond total returns empty array cleanly
+      const beyondRes = await app.inject({ method: 'GET', url: '/api/ai/history?limit=20&offset=500' });
+      expect(beyondRes.statusCode).toBe(200);
+      expect(beyondRes.json().items).toEqual([]);
+      expect(beyondRes.json().pagination).toEqual({ limit: 20, offset: 500, maxLimit: 100 });
+
+      // Ensure /api/ai/config and /api/ai/history never expose raw key even on the error row
+      const cfgRes = await app.inject({ method: 'GET', url: '/api/ai/config' });
+      expect(cfgRes.body).not.toContain(rawSecretKey);
+      const allRecent = await app.inject({ method: 'GET', url: '/api/ai/history?limit=100&offset=0' });
+      expect(allRecent.body).not.toContain(rawSecretKey);
+      expect(allRecent.json().items[0].errorMessage).toContain('[REDACTED]');
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 describe('apps/server — Fastify + SQLite + DeepSeek integration', () => {
   let tmpDir: string;
 

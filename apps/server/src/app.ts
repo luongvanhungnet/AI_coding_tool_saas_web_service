@@ -22,12 +22,18 @@ import {
 } from '@templateforge/core';
 import { defaultRegistry } from '@templateforge/templates';
 import { createDemoCatalog } from './demoCatalog.js';
-import { StudioDatabase } from './db.js';
+import {
+  MAX_AI_HISTORY_LIMIT,
+  StudioDatabase,
+  clampAiHistoryPagination,
+} from './db.js';
 import { ProjectAuditHandler, type AuditVerifier } from './audit/handler.js';
 import { verifyProject } from './audit/verifyProject.js';
 
 export interface ServerOptions {
   dataDir: string;
+  bodyLimit?: number;
+  allowedOrigins?: ReadonlyArray<string | RegExp>;
   demoDatabaseUrl?: string;
   fetchImpl?: typeof fetch;
   envApiKey?: string;
@@ -52,6 +58,62 @@ export function loadLocalEnvFile(envPath: string): Record<string, string> {
     }
     out[key] = val;
   }
+  return out;
+}
+
+export const DEFAULT_BODY_LIMIT_BYTES = 1024 * 1024; // 1 MiB
+
+export const DEFAULT_ALLOWED_ORIGIN_PATTERNS: readonly RegExp[] = [
+  /^http:\/\/127\.0\.0\.1(?::\d{1,5})?$/,
+  /^http:\/\/localhost(?::\d{1,5})?$/,
+];
+
+export function normalizeAllowedOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '*' || trimmed.toLowerCase() === 'null') return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.pathname !== '/' || parsed.search || parsed.hash) return null;
+    const canonical = parsed.origin;
+    if (trimmed !== canonical && trimmed !== `${canonical}/`) return null;
+    return canonical;
+  } catch {
+    return null;
+  }
+}
+
+export function isOriginAllowed(
+  origin: string | undefined,
+  allowedOrigins?: ReadonlyArray<string | RegExp>,
+): boolean {
+  if (origin === undefined) return true;
+  const canonical = normalizeAllowedOrigin(origin);
+  if (!canonical || canonical !== origin) return false;
+
+  const rules: ReadonlyArray<string | RegExp> =
+    allowedOrigins !== undefined ? allowedOrigins : DEFAULT_ALLOWED_ORIGIN_PATTERNS;
+
+  for (const rule of rules) {
+    if (rule instanceof RegExp) {
+      rule.lastIndex = 0;
+      if (rule.test(canonical)) return true;
+    } else {
+      const normalizedRule = normalizeAllowedOrigin(rule);
+      if (normalizedRule && normalizedRule === canonical) return true;
+    }
+  }
+  return false;
+}
+
+function redactApiKey(text: string, secretKey?: string | null): string {
+  let out = text;
+  if (secretKey) {
+    out = out.split(secretKey).join('[REDACTED]');
+  }
+  out = out.replace(/\bBearer\s+[A-Za-z0-9._-]{6,}/gi, 'Bearer [REDACTED]');
+  out = out.replace(/\bsk-[A-Za-z0-9._-]{8,}/g, '[REDACTED]');
   return out;
 }
 
@@ -152,12 +214,33 @@ export async function createServer(options: ServerOptions): Promise<{ app: Fasti
   const envApiKey = options.envApiKey ?? process.env.DEEPSEEK_API_KEY ?? '';
   const hasEnvFallback = Boolean(envApiKey && !envApiKey.includes('your_'));
 
-  const app = Fastify({ logger: false, bodyLimit: 5 * 1024 * 1024 });
+  const bodyLimit =
+    typeof options.bodyLimit === 'number' && Number.isFinite(options.bodyLimit) && options.bodyLimit > 0
+      ? Math.trunc(options.bodyLimit)
+      : DEFAULT_BODY_LIMIT_BYTES;
+  const envCorsOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((entry) => normalizeAllowedOrigin(entry))
+    .filter((entry): entry is string => entry !== null);
+  const effectiveAllowedOrigins: ReadonlyArray<string | RegExp> =
+    options.allowedOrigins !== undefined
+      ? options.allowedOrigins
+      : [...DEFAULT_ALLOWED_ORIGIN_PATTERNS, ...envCorsOrigins];
+
+  const app = Fastify({ logger: false, bodyLimit });
   await app.register(cors, {
-    origin: [
-      /^http:\/\/127\.0\.0\.1(:\d+)?$/,
-      /^http:\/\/localhost(:\d+)?$/,
-    ],
+    origin: (origin, cb) => {
+      if (origin === undefined) return cb(null, false);
+      cb(null, isOriginAllowed(origin, effectiveAllowedOrigins));
+    },
+  });
+
+  app.addHook('onRequest', async (request, reply) => {
+    const origin = request.headers.origin;
+    if (origin !== undefined && !isOriginAllowed(origin, effectiveAllowedOrigins)) {
+      reply.header('Vary', 'Origin');
+      return reply.status(403).send({ error: 'Origin not allowed by CORS policy.' });
+    }
   });
 
   app.addHook('onClose', async () => {
@@ -244,7 +327,7 @@ export async function createServer(options: ServerOptions): Promise<{ app: Fasti
           ok: false,
           latencyMs,
           model: settings.model,
-          message: `DeepSeek responded with HTTP ${resp.status}: ${text.slice(0, 200)}`,
+          message: redactApiKey(`DeepSeek responded with HTTP ${resp.status}: ${text.slice(0, 200)}`, key),
         });
       }
       let payload: any = null;
@@ -277,7 +360,7 @@ export async function createServer(options: ServerOptions): Promise<{ app: Fasti
         ok: false,
         latencyMs: Date.now() - start,
         model: settings.model,
-        message: err instanceof Error ? err.message : 'Network error connecting to DeepSeek.',
+        message: redactApiKey(err instanceof Error ? err.message : 'Network error connecting to DeepSeek.', key),
       });
     }
   });
@@ -422,7 +505,7 @@ If another stage owns work, leave that work to that stage. If validationFeedback
           ...zeroUsage,
           status: 'error',
           commandCount: 0,
-          errorMessage: `HTTP ${resp.status}: ${errText.slice(0, 200)}`,
+          errorMessage: redactApiKey(`HTTP ${resp.status}: ${errText.slice(0, 200)}`, key),
         });
         return {
           ok: false as const,
@@ -509,9 +592,9 @@ If another stage owns work, leave that work to that stage. If validationFeedback
         ...zeroUsage,
         status: 'error',
         commandCount: 0,
-        errorMessage: error,
+        errorMessage: redactApiKey(error, key),
       });
-      return { ok: false as const, status: 502, retryable: true, error };
+      return { ok: false as const, status: 502, retryable: true, error: redactApiKey(error, key) };
     }
   };
 
@@ -625,10 +708,19 @@ If another stage owns work, leave that work to that stage. If validationFeedback
     }
   });
 
-  app.get('/api/ai/history', async () => ({
-    totals: db.getAiUsageSummary(),
-    items: db.listAiHistory(50),
-  }));
+  app.get('/api/ai/history', async (request) => {
+    const query = (request.query ?? {}) as { limit?: unknown; offset?: unknown };
+    const { limit, offset } = clampAiHistoryPagination(query.limit, query.offset);
+    return {
+      totals: db.getAiUsageSummary(),
+      items: db.listAiHistory(limit, offset),
+      pagination: {
+        limit,
+        offset,
+        maxLimit: MAX_AI_HISTORY_LIMIT,
+      },
+    };
+  });
 
   app.get('/api/projects', async () => ({
     projects: db.listProjects(),

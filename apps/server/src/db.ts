@@ -45,6 +45,36 @@ export interface StoredProjectRecord {
   updatedAt: string;
 }
 
+export const DEFAULT_AI_HISTORY_LIMIT = 20;
+export const MIN_AI_HISTORY_LIMIT = 1;
+export const MAX_AI_HISTORY_LIMIT = 100;
+
+export function clampAiHistoryPagination(
+  limit?: unknown,
+  offset?: unknown,
+): { limit: number; offset: number } {
+  let clampedLimit = DEFAULT_AI_HISTORY_LIMIT;
+  if (limit !== undefined && limit !== null && String(limit).trim() !== '') {
+    const parsed = typeof limit === 'number' ? limit : Number(limit);
+    if (Number.isFinite(parsed)) {
+      clampedLimit = Math.min(
+        MAX_AI_HISTORY_LIMIT,
+        Math.max(MIN_AI_HISTORY_LIMIT, Math.trunc(parsed)),
+      );
+    }
+  }
+
+  let clampedOffset = 0;
+  if (offset !== undefined && offset !== null && String(offset).trim() !== '') {
+    const parsed = typeof offset === 'number' ? offset : Number(offset);
+    if (Number.isFinite(parsed)) {
+      clampedOffset = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(parsed)));
+    }
+  }
+
+  return { limit: clampedLimit, offset: clampedOffset };
+}
+
 export class StudioDatabase {
   private db: DatabaseSync;
   private dataDir: string;
@@ -328,13 +358,14 @@ export class StudioDatabase {
     };
   }
 
-  listAiHistory(limit = 30): AiRequestHistoryItem[] {
+  listAiHistory(limit: number = DEFAULT_AI_HISTORY_LIMIT, offset = 0): AiRequestHistoryItem[] {
+    const bounds = clampAiHistoryPagination(limit, offset);
     const rows = this.db
       .prepare(
         `SELECT id, created_at, date_key, prompt, model, prompt_tokens, completion_tokens, total_tokens, reasoning_tokens, cached_tokens, status, command_count, error_message
-         FROM ai_requests ORDER BY created_at DESC LIMIT ?`,
+         FROM ai_requests ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
       )
-      .all(limit) as Array<Record<string, unknown>>;
+      .all(bounds.limit, bounds.offset) as Array<Record<string, unknown>>;
 
     return rows.map((r) => ({
       id: String(r.id),
