@@ -17,7 +17,7 @@ import {
   runWebBuild,
   zipDirectory,
 } from './builder.js';
-import { resolveSandboxedWorkspace } from './workspace.js';
+import { pruneOldWorkspaces, resolveSandboxedWorkspace } from './workspace.js';
 
 export interface BuildAgentOptions {
   dataDir: string;
@@ -238,6 +238,23 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
 
   app.get('/api/env', async () => envDetector(options.workspacesDir));
 
+  const activeWorkspaces = new Map<string, number>();
+  async function enqueueWorkspace<T>(workspace: string, work: () => Promise<T>): Promise<T> {
+    activeWorkspaces.set(workspace, (activeWorkspaces.get(workspace) ?? 0) + 1);
+    try {
+      return await buildQueue.enqueue(async () => {
+        const protectedWorkspaces = new Set(activeWorkspaces.keys());
+        for (const site of hosting.list()) protectedWorkspaces.add(path.dirname(site.distDir));
+        pruneOldWorkspaces(options.workspacesDir, { protectedWorkspaces });
+        return work();
+      });
+    } finally {
+      const remaining = (activeWorkspaces.get(workspace) ?? 1) - 1;
+      if (remaining) activeWorkspaces.set(workspace, remaining);
+      else activeWorkspaces.delete(workspace);
+    }
+  }
+
   app.post('/api/build/web', async (request, reply) => {
     const parsed = WebBuildSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -252,7 +269,7 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
     try {
       const workspaceDir = resolveSandboxedWorkspace(options.workspacesDir, parsed.data.projectId);
       assertSafeBuildFiles(parsed.data.files);
-      const res = await buildQueue.enqueue(() =>
+      const res = await enqueueWorkspace(workspaceDir, () =>
         webBuilder({
           workspaceDir,
           files: parsed.data.files,
@@ -285,7 +302,7 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
     try {
       const workspaceDir = resolveSandboxedWorkspace(options.workspacesDir, parsed.data.projectId);
       assertSafeBuildFiles(parsed.data.files);
-      const outcome = await buildQueue.enqueue(async () => {
+      const outcome = await enqueueWorkspace(workspaceDir, async () => {
         const res = await webBuilder({
           workspaceDir,
           files: parsed.data.files,
@@ -326,7 +343,7 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
     try {
       const workspaceDir = resolveSandboxedWorkspace(options.workspacesDir, parsed.data.projectId);
       assertSafeBuildFiles(parsed.data.files);
-      const res = await buildQueue.enqueue(() =>
+      const res = await enqueueWorkspace(workspaceDir, () =>
         androidBuilder({
           workspaceDir,
           files: parsed.data.files,

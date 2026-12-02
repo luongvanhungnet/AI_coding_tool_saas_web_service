@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadOrCreatePairingToken, verifyBearerToken } from '../src/auth.js';
+import { pruneOldWorkspaces, resolveSandboxedWorkspace, writeSandboxedFiles } from '../src/workspace.js';
 import { createBuildAgent } from '../src/app.js';
 import { BuildAgentError, BuildQueue, type BuildResult } from '../src/builder.js';
 import {
@@ -128,6 +129,26 @@ describe('apps/build-agent — pairing auth, sandboxing, env detection, build qu
     } finally {
       await app.close();
     }
+  });
+
+  it('rejects symlink escapes and prunes inactive workspaces only', () => {
+    const root = path.join(tmpRoot, 'workspaces');
+    const outside = path.join(tmpRoot, 'outside');
+    fs.mkdirSync(outside);
+    fs.mkdirSync(root);
+    fs.symlinkSync(outside, path.join(root, 'linked'), 'junction');
+    expect(() => resolveSandboxedWorkspace(root, 'linked')).toThrow(/path traversal/i);
+    const active = resolveSandboxedWorkspace(root, 'active');
+    const stale = resolveSandboxedWorkspace(root, 'stale');
+    fs.mkdirSync(active);
+    fs.mkdirSync(stale);
+    fs.symlinkSync(outside, path.join(active, 'linked'), 'junction');
+    expect(() => writeSandboxedFiles(active, { 'linked/file.txt': 'content' })).toThrow(/path traversal/i);
+    expect(() => writeSandboxedFiles(active, { '../file.txt': 'content' })).toThrow(/unsafe relative/i);
+    pruneOldWorkspaces(root, { keepLatest: 0, protectedWorkspaces: new Set([active]) });
+    expect(fs.existsSync(active)).toBe(true);
+    expect(fs.existsSync(stale)).toBe(false);
+    expect(fs.readdirSync(outside)).toEqual([]);
   });
 
   it('blocks path traversal (ERR_PATH_TRAVERSAL) in build and hosting requests and serves static dist via local hosting', async () => {
