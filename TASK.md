@@ -41,7 +41,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T06` | Static DSL linter (`lintCommandScript`) & `compile-dsl --check` | `packages/core`, `scripts/` | P1 | — | `B` | commit a7bd313, 84 tests |
 | [x] | `T07` | Deterministic DSL round-trip for advanced e-commerce features | `packages/core` | P1 | `T06` | `B2` | commit af92dfc, 22 core tests / 87 total |
 | [x] | `T08` | Multi-currency minor-unit & rounding-policy hardening | `packages/core` | P1 | — | `B` | commit 198ff3c, 11 sales / 33 core+sales / 94 total |
-| [ ] | `T09` | Idempotent SQLite migration runner in exported full-stack stores | `packages/generator` | P0 | — | `C` |
+| [x] | `T09` | Idempotent SQLite migration runner in exported full-stack stores | `packages/generator` | P0 | — | `C` | commit 437f3e2, 5 generator / 95 total |
 | [ ] | `T10` | Structured JSON logging, redaction & `/api/health/ready` in exports | `packages/generator` | P1 | `T09` | `C2` |
 | [ ] | `T11` | Cross-platform `backup.mjs` & `restore.mjs` with SHA-256 verification | `packages/generator` | P1 | `T09` | `C2` |
 | [ ] | `T12` | RAG BM25 retrieval, Vietnamese diacritic folding & citation verifier | `packages/generator` | P1 | — | `C` |
@@ -254,7 +254,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ## Track C: Full-Stack Generator, Security & Exported Store Backend
 
-### [ ] T09 — Idempotent SQLite migration runner in exported full-stack stores
+### [x] T09 — Idempotent SQLite migration runner in exported full-stack stores — commit 437f3e2, 5 generator / 95 total pass
 - **Workspace**: `packages/generator`
 - **Priority**: P0 | **Depends On**: None | **Parallel Group**: `C`
 - **Target Files**:
