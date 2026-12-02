@@ -1,0 +1,848 @@
+================================================================================
+TEMPLATEFORGE STUDIO
+ENTERPRISE BUSINESS REQUIREMENTS DOCUMENT (BRD) & PLATFORM SPECIFICATION
+================================================================================
+Document ID:      TFS-BRD-2026-002
+Version:          2.0.0 (Comprehensive Enterprise Edition)
+Date:             2026-12-02
+Classification:   Confidential - Product, Architecture & Engineering Blueprint
+Target Standard:  Tier-1 Big Tech / Enterprise-Grade SaaS & Cross-Platform Suite
+Approval Status:  Pending Executive, Architecture, Security & QA Sign-Off
+
+================================================================================
+TABLE OF CONTENTS
+================================================================================
+1.  DOCUMENT CONTROL, GOVERNANCE & GLOSSARY
+2.  EXECUTIVE SUMMARY & STRATEGIC VISION
+3.  BUSINESS OBJECTIVES, OKRs & SUCCESS METRICS
+4.  STAKEHOLDER MATRIX, USER PERSONAS & RACI
+5.  CORE ARCHITECTURAL PILLAR: DEEPSEEK DSL ORCHESTRATION ENGINE
+6.  ENTERPRISE STANDARDS FOR PRE-BUILT CODE BLOCKS (FE, BE, DB)
+7.  DETAILED FUNCTIONAL BUSINESS REQUIREMENTS (FR-01 THROUGH FR-20)
+8.  MULTI-PLATFORM DEPLOYMENT & PACKAGING SPECIFICATIONS
+9.  COMPREHENSIVE BUSINESS RULES (BR-01 THROUGH BR-15)
+10. NON-FUNCTIONAL REQUIREMENTS (NFR-01 THROUGH NFR-12)
+11. RISKS, DEPENDENCIES, ASSUMPTIONS & MITIGATION REGISTER
+12. RELEASE ACCEPTANCE, QA VERIFICATION GATES & SIGN-OFF
+13. APPENDIX A: REFERENCE DSL COMMAND GRAMMAR & WORKFLOW EXAMPLES
+
+================================================================================
+1. DOCUMENT CONTROL, GOVERNANCE & GLOSSARY
+================================================================================
+
+1.1 Document Purpose
+This Business Requirements Document (BRD) establishes the authoritative
+business, functional, architectural, security, and operational requirements for
+TemplateForge Studio v2.0. It serves as the binding contract between Product
+Management, Solution Architecture, Engineering, Security, QA, and DevOps teams.
+
+1.2 Glossary of Key Terms
+- AAB (Android App Bundle): Google Play's official publishing format containing
+  all compiled code and resources, deferring APK generation and signing to Play.
+- ABAC (Attribute-Based Access Control): Fine-grained authorization evaluating
+  user attributes, resource ownership, and environmental context.
+- APK (Android Package Kit): Installable package file format used by Android
+  for direct distribution, sideloading, and QA testing.
+- AST (Abstract Syntax Tree): Structured tree representation of parsed DSL
+  commands used for deterministic validation before state mutation.
+- Clean Architecture: Software design philosophy separating business rules
+  (Domain) from delivery mechanisms (HTTP/UI) and persistence (Database).
+- DSL (Domain-Specific Language): A concise, strongly typed, declarative
+  command language used by DeepSeek AI and human creators to orchestrate
+  pre-built code blocks without writing raw source code.
+- Ephemeral Staging / Test Deployment: An isolated, short-lived, live cloud or
+  local deployment provisioned on-demand for QA and stakeholder testing.
+- Idempotency: Property of an API or operation whereby executing it multiple
+  times with the same key produces the exact same state as executing it once.
+- IPA (iOS App Store Package): Archive file format for iOS/iPadOS applications.
+- MSIX / NSIS: Modern Windows application packaging and installer formats.
+- RBAC (Role-Based Access Control): Authorization model restricting system
+  access based on assigned user roles (e.g., SuperAdmin, Merchant, Customer).
+- SAST (Static Application Security Testing): Automated source code analysis
+  to detect security vulnerabilities prior to build/release.
+
+================================================================================
+2. EXECUTIVE SUMMARY & STRATEGIC VISION
+================================================================================
+
+2.1 The Enterprise Problem Statement
+Modern organizations, digital agencies, and software teams face a critical
+bottleneck when building and shipping multi-platform digital products:
+1. Traditional Custom Development is Slow & Costly: Designing a Big Tech-grade
+   UI, architecting a secure Clean Code backend, modeling a normalized database
+   with realistic test data, and packaging for Web, Android, iOS, iPad, Tablet,
+   and Windows typically requires months and specialized multi-disciplinary
+   engineering squads.
+2. Raw AI Code Generation is Unreliable for Production: Prompting Large
+   Language Models (LLMs) to write raw HTML, CSS, JavaScript, SQL, and API
+   controllers from scratch frequently results in:
+   - Architectural drift and unmaintainable "spaghetti code."
+   - Critical security vulnerabilities (SQL injection, broken access control,
+     exposed secrets, client-side price tampering).
+   - Hallucinated dependencies, broken builds, and inconsistent UI aesthetics.
+   - High token consumption, slow generation latency, and non-deterministic
+     debugging loops.
+3. Fragmented Multi-Platform Delivery: Teams that succeed in building a web
+   prototype still face massive friction when deploying a live test environment
+   or packaging the product into native mobile, tablet, and desktop formats.
+
+2.2 The TemplateForge Studio Solution
+TemplateForge Studio solves these challenges through a paradigm shift:
+**Deterministic, DSL-Driven AI Orchestration over Enterprise Code Blocks.**
+
+Instead of asking the DeepSeek API to invent raw code, Studio restricts AI
+output to concise, strictly validated DSL commands. DeepSeek acts as an expert
+Solution Architect—translating natural-language business briefs into structured
+DSL scripts that assemble, configure, theme, and bind pre-engineered,
+security-audited, Big Tech-grade code blocks across Frontend (FE), Backend
+(BE), and Database (DB) layers.
+
+Once assembled, a single unified Project Schema powers:
+- Instant 1-Click Ephemeral Test Deployments (live Web + API + Seeded DB).
+- Zero-Lock-In, Clean-Code Full-Stack Source Exports.
+- Automated Cross-Platform Packaging for Android (APK, AAB), Apple (iOS,
+  iPadOS), dedicated Tablets, and Windows Desktop applications.
+
+2.3 Target Product Calibre
+Every application generated by TemplateForge Studio MUST look, feel, perform,
+and operate at the standard of flagship products built by tier-1 Big Tech
+companies (e.g., Stripe, Shopify Plus, Linear, Airbnb, Apple):
+- Visually captivating, modern, high-end Frontend interfaces.
+- Rock-solid, strictly logical, zero-trust, clean-coded Backend services with
+  comprehensive developer comments for long-term extensibility.
+- Unified, normalized, high-integrity Databases pre-populated with rich,
+  realistic sample data across every single table.
+
+================================================================================
+3. BUSINESS OBJECTIVES, OKRs & SUCCESS METRICS
+================================================================================
+
+BO-01. Zero-Hallucination AI Velocity via DSL Orchestration
+- Objective: Eliminate raw AI code-generation failures by routing 100% of
+  DeepSeek authoring through a deterministic DSL compiler and pre-built module
+  registry.
+- Key Results / KPIs:
+  * >= 98.5% first-pass DSL compilation and validation success rate.
+  * >= 85% reduction in LLM token consumption compared to raw code generation.
+  * < 180 seconds elapsed time from submitting a natural-language brief to a
+    validated, interactive full-stack preview.
+  * 0% raw, unverified AI-generated code injected into production templates.
+
+BO-02. Big Tech Engineering, Design & Security Parity
+- Objective: Guarantee that every generated application meets enterprise
+  standards for UI/UX, security, clean code maintainability, and data quality.
+- Key Results / KPIs:
+  * 100% pass rate on automated SAST, OWASP Top 10, and dependency audits.
+  * Lighthouse scores >= 90 (Performance), >= 95 (Accessibility), >= 95 (Best
+    Practices), and >= 90 (SEO) on generated web storefronts and dashboards.
+  * 100% of exported backend modules pass strict TypeScript compilation with
+    zero `any` types and meet minimum inline documentation coverage (>= 90%
+    of public services, controllers, and domain rules commented).
+  * 100% of database tables in exported projects contain valid, referentially
+    intact sample seed records.
+
+BO-03. Frictionless Ephemeral Test Deployment
+- Objective: Enable creators and stakeholders to validate live, end-to-end
+  applications without configuring cloud infrastructure manually.
+- Key Results / KPIs:
+  * < 90 seconds to provision an isolated test deployment (FE + BE + Seeded DB)
+    accessible via a unique HTTPS URL.
+  * >= 99% deployment provisioning reliability across supported starters.
+
+BO-04. Seamless Multi-Platform Reach (Web, Mobile, Tablet, Desktop)
+- Objective: Transform a single project schema into production-ready packages
+  for Android (APK/AAB), iOS, iPadOS, Tablets, and Windows Desktop.
+- Key Results / KPIs:
+  * >= 95% first-attempt build success rate on properly configured local or
+    cloud build runners across all 6 target form factors.
+  * 100% of exported source ZIPs install, migrate, seed, build, and run cleanly
+    in isolated environments with zero Studio dependencies.
+
+BO-05. Resilient Offline & Manual Continuity
+- Objective: Ensure uninterrupted productivity when DeepSeek API access is
+  unavailable, rate-limited, or disabled by enterprise air-gap policies.
+- Key Results / KPIs:
+  * 100% of manual visual editing, DSL scripting, previewing, test packaging,
+    and source export workflows operate without an active DeepSeek API key.
+
+================================================================================
+4. STAKEHOLDER MATRIX, USER PERSONAS & RACI
+================================================================================
+
+4.1 User Personas
+1. Enterprise Product Owner / Merchant (Non-Technical Decision Maker)
+   - Needs: Rapidly visualize ideas, review live test deployments, verify
+     brand aesthetics, validate checkout/business flows, and approve launches.
+2. Solution Architect / Technical Creator (Primary Studio Operator)
+   - Needs: Translate complex business specs into DeepSeek DSL prompts, inspect
+     and refine generated DSL scripts, configure modules, and trigger exports.
+3. Senior Full-Stack Engineer (Post-Export Consumer)
+   - Needs: Clean Architecture, strict TypeScript, zero spaghetti code, rich
+     inline comments explaining domain logic, and effortless local setup to
+     extend the exported codebase for future enterprise features.
+4. DevOps / Release Engineer (Deployment & Packaging Operator)
+   - Needs: Deterministic builds, Dockerfiles, CI/CD readiness, health probes,
+     checksum-verified DB backups, and signed APK/AAB/IPA/MSIX pipelines.
+5. QA & Security Auditor (Governance Gatekeeper)
+   - Needs: Automated audit reports, OWASP compliance evidence, RBAC isolation
+     verification, and reproducible staging environments.
+6. End-User / Shopper / Client (Application Consumer)
+   - Needs: Fast, gorgeous, intuitive UI across web, phone, tablet, iPad, and
+     Windows desktop; reliable checkout, accurate orders, and responsive support.
+
+4.2 RACI Governance Matrix
+(R = Responsible, A = Accountable, C = Consulted, I = Informed)
+
+Activity / Milestone                | ProdOwner | Architect | Engineer | DevOps | QA/Sec
+------------------------------------|-----------|-----------|----------|--------|-------
+Define Business Brief & Policies    |     A     |     R     |    C     |   I    |   C
+DeepSeek DSL Authoring & Review     |     C     |     R     |    C     |   I    |   I
+Pre-Built Code Block Governance     |     I     |     A     |    R     |   C    |   R
+Ephemeral Test Deployment QA        |     A     |     C     |    I     |   R    |   R
+Source Export & Custom Extension    |     I     |     C     |    R     |   C    |   C
+Cross-Platform Packaging & Signing  |     I     |     C     |    C     |   R    |   A
+Security & Release Sign-Off         |     A     |     C     |    C     |   C    |   R
+
+================================================================================
+5. CORE ARCHITECTURAL PILLAR: DEEPSEEK DSL ORCHESTRATION ENGINE
+================================================================================
+
+5.1 Strict Prohibition of Raw AI Code Generation
+To guarantee Big Tech reliability, security, and maintainability, the DeepSeek
+API integration operates under a strict **Zero Raw Codegen Mandate**:
+- DeepSeek MUST NEVER be prompted to output raw HTML markup, CSS stylesheets,
+  React/JSX components, Express/Fastify route handlers, SQL DDL statements, or
+  authentication middleware during application authoring.
+- All AI-driven mutations MUST be expressed exclusively as concise, strongly
+  typed DSL commands referencing versioned, audited modules in the Studio
+  Registry.
+- Any AI response containing raw executable code blocks outside permitted DSL
+  syntax MUST be rejected immediately by the DSL Parser.
+
+5.2 Benefits of DSL Orchestration
+- Determinism: Identical DSL scripts always compile to identical, bug-free
+  applications.
+- Security by Construction: Because AI only selects and parameterizes
+  pre-audited code blocks, it cannot introduce SQL injection, XSS, broken auth,
+  or insecure crypto.
+- Extreme Token Efficiency: A 50-line DSL script can orchestrate 50,000+ lines
+  of enterprise-grade FE, BE, and DB code, slashing API latency and cost.
+- Instant Diffing & Rollback: Every DSL command is atomic, human-readable,
+  version-controllable, and cleanly reversible.
+
+5.3 Four-Stage DeepSeek Orchestration Pipeline
+When a user submits a natural-language brief, Studio executes DeepSeek across
+four isolated, inspectable stages:
+
+Stage 1: Architecture & Blueprint Stage (`PLAN`)
+- Input: User brief + installed Module Registry manifest.
+- Output: Structured architectural plan listing target domain, pages, selected
+  FE/BE/DB modules, theme preset, and required data entities.
+- Gate: User may inspect and approve/modify the plan before execution.
+
+Stage 2: Database & Seeding Stage (`DATABASE`)
+- Input: Approved Plan + DB Module Registry.
+- Output: DSL commands configuring unified tables, domain extensions, indexes,
+  and rich, domain-aligned sample seed records for EVERY table.
+- Gate: Schema Validator verifies foreign keys, constraints, and seed
+  referential integrity.
+
+Stage 3: Backend & Business Logic Stage (`BACKEND`)
+- Input: Approved Plan + Validated DB Schema + BE Module Registry.
+- Output: DSL commands enabling API modules, binding services to repositories,
+  configuring RBAC/ABAC policies, pricing/tax rules, payment gateways, and
+  webhook handlers.
+- Gate: Security & Logic Validator verifies route authorization, zero-trust
+  defaults, and dependency satisfaction.
+
+Stage 4: Frontend & Experience Stage (`FRONTEND`)
+- Input: Approved Plan + Validated BE Contracts + FE Module Registry.
+- Output: DSL commands selecting premium UI presets, configuring design tokens,
+  assembling responsive pages (Web, Tablet, iPad, Mobile, Desktop), and binding
+  UI components to typed BE API endpoints.
+- Gate: UI/Contract Validator verifies that every component prop, route, and
+  API binding resolves cleanly.
+
+5.4 Deterministic DSL Compiler & Self-Repair Loop
+- Parsing: Converts DSL text into a typed Abstract Syntax Tree (AST).
+- Validation: Checks command existence, parameter types (Zod schemas), module
+  version compatibility, and security invariants.
+- Atomic Application: Validated DSL commands apply transactionally to the
+  Project Schema. If any command fails, the entire stage rolls back cleanly,
+  preserving the last known good state.
+- Bounded Self-Repair: If a stage fails validation, Studio automatically feeds
+  the exact structured compiler error back to DeepSeek for targeted DSL repair,
+  capped at a maximum of 3 automated retries before surfacing actionable
+  diagnostics to the user.
+
+================================================================================
+6. ENTERPRISE STANDARDS FOR PRE-BUILT CODE BLOCKS (FE, BE, DB)
+================================================================================
+
+Because DeepSeek orchestrates pre-built code blocks, the quality of the final
+product depends directly on the engineering excellence of the Studio Registry.
+Every pre-built block MUST meet the following Big Tech standards:
+
+--------------------------------------------------------------------------------
+6.1 FRONTEND (FE) CODE BLOCKS: PREMIUM UI/UX & MODERN WEB ARCHITECTURE
+--------------------------------------------------------------------------------
+FE-STD-01. Visual Craft & Design Systems
+- Pre-built UI blocks MUST embody flagship modern web aesthetics: cohesive
+  spacing grids (4px/8px base), fluid typographic scales, curated color
+  palettes with semantic tokens (surface, elevated, accent, muted, danger),
+  subtle elevation/shadows, glassmorphism, editorial, minimalist, and high-tech
+  SaaS dashboard themes.
+- Full support for Light Mode, Dark Mode, and System-Preference Auto-Switching
+  without flash of unstyled content (FOUC).
+- Tasteful, GPU-accelerated micro-interactions (hover states, drawer slides,
+  modal transitions, skeleton loaders, optimistic cart/action feedback) that
+  strictly honor `prefers-reduced-motion`.
+
+FE-STD-02. Multi-Device Adaptive UX (Web, Mobile, Tablet, iPad, Desktop)
+- Every FE block MUST ship with responsive layout rules optimized for:
+  * Desktop & Ultrawide (1280px - 2560px+): Multi-column grids, command
+    palettes (`Cmd+K`), keyboard shortcuts, dense data tables.
+  * iPadOS & Tablets (768px - 1279px): Master-detail split views, adaptive
+    sidebars, landscape/portrait fluid reflow, stylus/pointer hover states,
+    and >= 44x44px touch targets.
+  * Mobile (320px - 767px): Bottom navigation bars, swipeable bottom sheets,
+    thumb-friendly CTAs, and safe-area inset handling (`env(safe-area-inset)`).
+
+FE-STD-03. Modern Engineering, Performance & Accessibility
+- Built with modern component architecture, strict TypeScript, modular hooks,
+  and clean separation of UI presentation from API state management.
+- Strict WCAG 2.1 AA accessibility: semantic HTML5 landmarks, full keyboard
+  tab/focus trapping in modals, visible focus rings, screen-reader ARIA labels,
+  and >= 4.5:1 color contrast ratios.
+- Performance budgets: Code-split routes, lazy-loaded heavy modules, optimized
+  responsive images (`srcset`, WebP/AVIF), and < 500 kB per JS chunk.
+
+--------------------------------------------------------------------------------
+6.2 BACKEND (BE) CODE BLOCKS: STRICT LOGIC, HIGH SECURITY & CLEAN CODE
+--------------------------------------------------------------------------------
+BE-STD-01. Clean Architecture & Future-Proof Extensibility
+- Every BE module MUST follow layered Clean Architecture / Domain-Driven Design:
+  1. Presentation Layer (HTTP Controllers, Request Validators, Response DTOs)
+  2. Application Layer (Use Cases, Orchestration Services, Transaction Scopes)
+  3. Domain Layer (Core Entities, Value Objects, Finite State Machines, Rules)
+  4. Infrastructure Layer (Repositories, DB Adapters, Payment/Email Providers)
+- Strict TypeScript (`strict: true`, `noImplicitAny: true`, `exactOptionalPropertyTypes`).
+- Zero circular dependencies; dependency injection for testability and future
+  feature expansion.
+
+BE-STD-02. Comprehensive Inline Comments & Documentation (Mandatory)
+- Every BE service, controller, middleware, domain rule, and security guard
+  MUST contain clear, structured JSDoc headers and high-signal inline comments.
+- Comments MUST explain:
+  * Business intent ("WHY" a rule exists, e.g., why inventory is locked before
+    payment capture, or why minor units are used for currency).
+  * Security invariants (e.g., why ownership is checked against JWT `sub`
+    rather than request body `userId`).
+  * Extension points (explicit `// EXTENSION POINT:` markers guiding future
+    developers on where to plug in custom ERP, CRM, or shipping integrations).
+- Auto-generated OpenAPI 3.1 (Swagger) specifications for all exported routes.
+
+BE-STD-03. Strict Advanced Business Logic
+- Financial Precision: All monetary amounts MUST be stored and calculated in
+  integer minor units (e.g., cents/VND) using deterministic rounding rules.
+  Floating-point currency arithmetic is strictly prohibited.
+- Atomic Transactions & Concurrency: Checkout, stock deduction, coupon usage
+  increment, and order creation MUST execute within ACID database transactions
+  with optimistic/pessimistic concurrency control to prevent overselling.
+- Finite State Machines (FSM): Order statuses (`PENDING`, `PAID`, `PROCESSING`,
+  `SHIPPED`, `DELIVERED`, `CANCELLED`, `REFUNDED`) and Support Tickets MUST
+  enforce strict valid state transitions—illegal jumps are rejected at the
+  domain layer.
+- Idempotency: All payment webhooks and critical mutation endpoints MUST
+  enforce idempotency keys so duplicate requests/retries never double-charge
+  or double-deduct inventory.
+
+BE-STD-04. Enterprise-Grade Security (Zero-Trust & OWASP Top 10)
+- Authentication: Argon2id (or bcrypt cost >= 12) password hashing; minimum
+  12-character password policy for admin/operator accounts; short-lived JWT
+  access tokens (15m) paired with rotating, revocable HTTP-only Secure SameSite
+  refresh cookies.
+- Authorization: Server-side RBAC + ABAC middleware on every protected route.
+  Strict resource ownership enforcement (customers can NEVER read/modify other
+  customers' orders, addresses, or tickets).
+- Input & Injection Defense: Strict schema validation (Zod/TypeBox) on all
+  query, param, header, and body inputs; 100% parameterized queries/ORM
+  bindings (zero raw string-concatenated SQL).
+- Hardening: Strict CORS allowlists, Helmet security headers (CSP, HSTS,
+  X-Frame-Options, X-Content-Type-Options), tiered rate limiting (stricter on
+  auth/checkout endpoints), brute-force lockout, and SSRF protection.
+- Secret & PII Hygiene: Automated log redaction for passwords, tokens, API
+  keys, and payment credentials; zero secrets committed to exported artifacts.
+
+--------------------------------------------------------------------------------
+6.3 DATABASE (DB) CODE BLOCKS: UNIFIED LOGIC & MANDATORY RICH SEED DATA
+--------------------------------------------------------------------------------
+DB-STD-01. Unified Relational Architecture & Data Integrity
+- Strictly normalized relational schemas (3NF where appropriate) with clear
+  naming conventions (`snake_case` tables/columns, plural table names).
+- Primary Keys: Collision-resistant, sortable UUIDv7 / ULID identifiers.
+- Referential Integrity: Explicit `FOREIGN KEY` constraints with well-defined
+  `ON DELETE` (`RESTRICT` for financial/order history, `CASCADE` for child
+  ephemeral items).
+- Performance & Concurrency: Composite indexes on high-frequency query paths
+  (e.g., `(tenant_id, status, created_at)`), unique constraints on business
+  keys (email, SKU, coupon code, idempotency key), and optimistic locking
+  `version` columns on inventory/order records.
+- Auditability: Standard `created_at`, `updated_at`, and `deleted_at` (soft
+  delete) columns across core domain tables, plus immutable `audit_logs` for
+  administrative actions.
+
+DB-STD-02. Dual-Engine Portability & Idempotent Migrations
+- Unified schema definitions supporting both SQLite (WAL mode, foreign keys
+  enabled—ideal for local dev, edge, and ephemeral staging) and PostgreSQL 16+
+  (ideal for high-scale enterprise production).
+- Versioned, idempotent migration scripts that can be executed repeatedly
+  without corrupting existing data.
+
+DB-STD-03. Mandatory Comprehensive Sample/Seed Data (All Tables)
+- **Zero Empty Domain Tables Policy:** Every single domain table in a generated
+  database MUST be populated with rich, realistic, domain-tailored sample data
+  by default.
+- Required Minimum Seed Coverage (Example for Full-Stack Commerce/Business App):
+  * `users` & `roles`: Multiple realistic personas (SuperAdmin, Store Manager,
+    Support Agent, 5+ active Customers with varied profiles).
+  * `categories` & `collections`: Hierarchical categories with slugs,
+    descriptions, and high-res placeholder imagery.
+  * `products` & `product_variants`: 12–25+ rich products with SKUs, multiple
+    variants (size/color/tier), realistic minor-unit pricing, compare-at prices,
+    and rich descriptions.
+  * `inventory_items` & `inventory_movements`: Accurate stock levels including
+    in-stock, low-stock, and out-of-stock test cases.
+  * `orders`, `order_items`, `order_status_history`: Historical and active
+    orders across all FSM states (Pending, Paid, Shipped, Delivered, Cancelled)
+    with order-time price snapshots.
+  * `payments` & `refunds`: Completed, pending, and failed sandbox transaction
+    records with idempotency keys.
+  * `coupons` & `promotions`: Active percentage/fixed discounts, minimum-spend
+    coupons, expired coupons, and exhausted coupons for immediate QA testing.
+  * `reviews`: Verified customer ratings and detailed product reviews.
+  * `support_tickets` & `ticket_messages`: Open, in-progress, and resolved
+    tickets including both customer-visible replies and private internal
+    operator notes.
+  * `cms_pages` & `policies`: Published About, FAQ, Privacy Policy, Terms of
+    Service, and Shipping/Return Policy pages.
+  * `audit_logs`: Sample administrative event trail.
+- All seed scripts MUST be idempotent (`ON CONFLICT DO NOTHING` or clean reset
+  mode) and maintain 100% foreign-key referential integrity.
+
+================================================================================
+7. DETAILED FUNCTIONAL BUSINESS REQUIREMENTS (FR-01 THROUGH FR-20)
+================================================================================
+
+FR-01. DeepSeek DSL Authoring & Multi-Stage Orchestration [Priority: Core | BO-01]
+- Description: Creators shall enter a natural-language business brief. Studio
+  shall invoke DeepSeek API to generate concise DSL scripts across 4 stages
+  (Plan, Database, Backend, Frontend), validating each stage against the Module
+  Registry before applying.
+- Acceptance Criteria:
+  * Given a valid DeepSeek API key and a prompt ("Build a luxury watch
+    ecommerce platform with VIP tiers and dark editorial UI"),
+  * When the user executes AI Authoring,
+  * Then Studio displays the 4-stage pipeline, outputs ONLY valid DSL commands
+    (zero raw code), validates each stage, seeds watch-domain data across all
+    DB tables, and renders a live interactive preview.
+  * If Stage 3 fails validation, Stages 1–2 remain intact and Studio attempts
+    up to 3 automated DSL repairs before reporting an actionable error.
+
+FR-02. Visual Studio, Property Inspector & Offline Continuity [Priority: Core | BO-05]
+- Description: Creators shall build and customize projects visually (adding
+  pre-built blocks, editing theme tokens, modifying copy, reordering sections,
+  undoing/redoing) without requiring a DeepSeek API key or internet connection.
+- Acceptance Criteria:
+  * Given Studio running with no DeepSeek API key configured,
+  * When the user selects a starter, edits a hero headline, toggles dark mode,
+    undoes, and redoes,
+  * Then all visual changes sync bidirectionally with the underlying Project
+    Schema and DSL history, and render accurately in Preview.
+
+FR-03. DSL Editor, Linter, AST Validator & Dry-Run Diff [Priority: Core | BO-01]
+- Description: Advanced users shall write, edit, lint, and dry-run DSL scripts
+  directly in an integrated DSL editor with autocomplete for registered modules.
+- Acceptance Criteria:
+  * Given a DSL script referencing an unregistered module or invalid parameter,
+  * When the user clicks Validate or Apply,
+  * Then the AST Validator highlights the exact line/column error, explains the
+    fix, and leaves the previously accepted project state completely untouched.
+
+FR-04. Project Persistence, Versioning & Schema Portability [Priority: Core | BO-05]
+- Description: Studio shall persist projects locally in browser storage, maintain
+  revision snapshots, and support exporting/importing Project Schema JSON and
+  DSL scripts with automatic schema migration for older versions.
+- Acceptance Criteria:
+  * Given a modified project exported as Schema JSON,
+  * When imported into a clean browser profile or another workstation,
+  * Then the entire configuration, theme, modules, and custom seed data restore
+    identically.
+
+FR-05. Instant Ephemeral Test Deployment (One-Click Staging) [Priority: Core | BO-03]
+- Description: Creators shall deploy their project to an isolated, live test
+  environment (Frontend + Backend API + Pre-Seeded Database) with one click
+  for stakeholder review and end-to-end QA testing.
+- Acceptance Criteria:
+  * Given a validated full-stack project,
+  * When the user clicks "Deploy for Testing",
+  * Then Studio provisions an isolated staging instance within 90 seconds,
+    returns a shareable HTTPS URL, exposes `/health` and `/ready` endpoints,
+    and allows manual teardown or automatic TTL expiration (e.g., 24–72 hours).
+
+FR-06. Clean Full-Stack & Frontend Source Code Export [Priority: Core | BO-02, BO-04]
+- Description: Studio shall export standalone Frontend ZIPs and Full-Stack ZIPs
+  (FE + BE + DB migrations + Rich Seeds + Dockerfiles + README + OpenAPI spec).
+  Exports MUST contain zero Studio secrets or DeepSeek API keys.
+- Acceptance Criteria:
+  * Given an exported Full-Stack ZIP extracted to a clean directory with Studio
+    stopped,
+  * When a developer runs the documented install, migrate, seed, and start
+    commands on Node.js 24,
+  * Then the app boots cleanly, passes `tsc --noEmit` and ESLint, populates all
+    database tables with sample data, and contains zero leaked API keys.
+
+FR-07. Android Application Packaging (APK & AAB) [Priority: Core | BO-04]
+- Description: Studio and its Build Agent shall package projects into installable
+  Android APK files (for QA/sideloading) and AAB bundles (for Google Play
+  Store), verifying Android SDK and JDK 17/21 prerequisites.
+- Acceptance Criteria:
+  * Given an Android-ready build environment,
+  * When the user triggers APK and AAB builds with configured app ID, version
+    code, and adaptive icons,
+  * Then the Build Agent outputs valid `.apk` and `.aab` artifacts. On a host
+    missing SDK/JDK, Studio reports exact missing prerequisites and remediation.
+
+FR-08. Apple Ecosystem Export & Packaging (iOS & iPadOS) [Priority: Core | BO-04]
+- Description: Studio shall export production-structured iOS and iPadOS project
+  bundles (Xcode workspace, Swift/Capacitor native shell, `Info.plist`,
+  `Assets.xcassets`, Universal Links config, iPadOS multitasking/Split View
+  support) and support automated IPA compilation via macOS local or cloud
+  build runners for TestFlight/App Store.
+- Acceptance Criteria:
+  * Given a project targeting Apple platforms,
+  * When the user exports the iOS/iPadOS package,
+  * Then Studio generates a valid Xcode-ready project bundle with adaptive
+    iPhone and iPad layouts; when connected to a macOS runner with signing
+    credentials, it compiles a valid `.ipa` archive.
+
+FR-09. Dedicated Tablet Optimization & Packaging [Priority: Core | BO-04]
+- Description: Studio shall support dedicated Tablet layout profiles (adaptive
+  master-detail views, split navigation, landscape/portrait ergonomics, pointer
+  & touch targets) and package optimized builds for Android Tablets and iPadOS.
+- Acceptance Criteria:
+  * Given a project previewed or packaged with the Tablet profile enabled,
+  * When rendered on 10"–13" tablet viewports in both portrait and landscape,
+  * Then navigation transitions cleanly to split/rail layouts without overflow,
+    clipped modals, or undersized tap targets.
+
+FR-10. Windows Desktop Application Packaging [Priority: Core | BO-04]
+- Description: Studio shall package web applications into native Windows
+  desktop apps (`.exe` NSIS installer, `.msix` Microsoft Store package, or
+  portable `.zip` using WebView2/Tauri/Electron) with native window chrome,
+  system tray options, offline asset caching, and auto-update hooks.
+- Acceptance Criteria:
+  * Given a Windows build target with configured app name, icon (`.ico`), and
+    window dimensions,
+  * When the Build Agent compiles the Windows target,
+  * Then it produces an executable installer/package that launches natively on
+    Windows 10/11 without requiring a browser window.
+
+FR-11. Automated Audit & DeepSeek DSL Self-Repair [Priority: Conditional | BO-01, BO-02]
+- Description: Creators shall submit a functional specification (up to 32,000
+  characters) to audit a project. Studio runs automated UI, API, and checkout
+  checks, reports failures, and lets DeepSeek propose DSL-based repairs on an
+  isolated draft (max 3 attempts) requiring explicit user approval.
+- Acceptance Criteria:
+  * Given a storefront audited against a written specification,
+  * When checks fail, DeepSeek proposes a DSL patch on a separate draft;
+    stale drafts modified concurrently require a fresh audit before merging.
+
+FR-12. Enterprise Catalog, Search, Filtering & Variants [Priority: Core (Full-Stack)]
+- Description: Generated ecommerce apps shall support multi-variant products,
+  faceted filtering, full-text search, pagination, sorting, and SEO metadata.
+- Acceptance Criteria:
+  * Shoppers can filter by category, price range, and variant attributes, with
+    accurate server-side pagination and sub-200ms API response times on seeded
+    datasets.
+
+FR-13. Server-Authoritative Cart, Checkout & Atomic Inventory [Priority: Core (Full-Stack)]
+- Description: All cart totals, taxes, shipping fees, and stock availability
+  checks MUST be computed and enforced on the backend server.
+- Acceptance Criteria:
+  * Attempting to checkout with a tampered client price or quantity exceeding
+    available stock is rejected by the server; valid orders deduct inventory
+    atomically and return a persistent order confirmation.
+
+FR-14. Promotion, Coupon & Dynamic Pricing Engine [Priority: Conditional (Full-Stack)]
+- Description: Server-side enforcement of percentage/fixed coupons, minimum
+  subtotal thresholds, usage limits, validity windows, and stackability rules.
+- Acceptance Criteria:
+  * Valid coupons apply exact integer-unit discounts; expired, exhausted, or
+    ineligible coupons return clear error codes without altering totals.
+
+FR-15. Payment Gateway & Idempotent Webhooks [Priority: Conditional (Full-Stack)]
+- Description: Support for Cash-on-Delivery (COD) and online payment gateways
+  (e.g., VNPay, Stripe sandbox/live) with cryptographic signature verification
+  and idempotent webhook handling.
+- Acceptance Criteria:
+  * Replaying an identical payment success or failure webhook multiple times
+    leaves the order state and inventory balance completely unchanged.
+
+FR-16. Customer Identity, Session Security & Order History [Priority: Core (Full-Stack)]
+- Description: Customers can register, sign in, manage profiles/addresses, and
+  view their own historical orders (preserving order-time price snapshots).
+- Acceptance Criteria:
+  * Customer A cannot access Customer B's orders via API parameter tampering;
+    updating a product's catalog price does not alter historical order totals.
+
+FR-17. Enterprise Admin Dashboard & RBAC [Priority: Core (Full-Stack)]
+- Description: Role-protected administration portal for managing catalog,
+  inventory, orders, promotions, customers, and support tickets, with full
+  audit logging of administrative mutations.
+- Acceptance Criteria:
+  * Unauthenticated or standard customer tokens receive HTTP 401/403 on all
+    admin endpoints; admin mutations record actor ID, timestamp, and diff in
+    `audit_logs`.
+
+FR-18. Customer Support Ticketing & Internal Notes Isolation [Priority: Conditional]
+- Description: Authenticated customers can submit support tickets and view
+  public agent replies; operators can attach private internal notes invisible
+  to customers.
+- Acceptance Criteria:
+  * Customer API responses strictly strip all `is_internal: true` messages and
+    enforce ticket ownership isolation.
+
+FR-19. Database Backup, Checksum Verification & Restore [Priority: Core (Full-Stack)]
+- Description: Exported full-stack backends shall provide automated backup
+  creation with SHA-256 checksums and safe restore routines that reject
+  corrupted archives before touching live data.
+- Acceptance Criteria:
+  * Restoring a verified backup reproduces all products, accounts, and orders;
+    restoring a tampered/corrupted archive fails cleanly with live data intact.
+
+FR-20. Observability, Health Probes & Structured Logging [Priority: Core (Full-Stack)]
+- Description: Exported backends expose `/health` (liveness) and `/ready`
+  (database connectivity readiness) endpoints and emit structured JSON logs
+  with request correlation IDs and automatic secret/PII redaction.
+- Acceptance Criteria:
+  * Log output contains zero plaintext passwords, JWTs, or API keys; `/ready`
+    returns HTTP 503 if the database connection is unavailable.
+
+================================================================================
+8. MULTI-PLATFORM DEPLOYMENT & PACKAGING SPECIFICATIONS
+================================================================================
+
+Target Platform      | Output Format(s)       | Core Packaging Stack / Requirements
+---------------------|------------------------|-----------------------------------------
+Web (Test Staging)   | Live HTTPS URL         | Ephemeral Container (Node 24 + SQLite/PG)
+Web (Source Export)  | Clean Full-Stack ZIP   | React/TS FE + Fastify/TS BE + Docker
+Android (Mobile)     | `.apk` & `.aab`        | Capacitor/WebView + Gradle + JDK 17/21 +
+                     |                        | Android SDK + Keystore Signing
+iOS (iPhone)         | Xcode Bundle / `.ipa`  | Capacitor/Swift Shell + Info.plist +
+                     |                        | macOS/Cloud Runner + Apple Provisioning
+iPadOS (iPad)        | Xcode Bundle / `.ipa`  | Universal iOS/iPadOS + Stage Manager /
+                     |                        | Split View + Pointer/Keyboard Support
+Tablet (Android/Gen) | `.apk` / `.aab` (Tab)  | Adaptive 10"-13" Master-Detail Layouts +
+                     |                        | Landscape/Portrait Manifest Config
+Windows Desktop      | `.exe`, `.msix`, `.zip`| WebView2 / Tauri / Electron Wrapper +
+                     |                        | Native Window Chrome + Authenticode Sign
+
+================================================================================
+9. COMPREHENSIVE BUSINESS RULES (BR-01 THROUGH BR-15)
+================================================================================
+
+BR-01. DSL-Only AI Authority: DeepSeek API is strictly forbidden from emitting
+       raw application source code during authoring; all changes must pass
+       through registered DSL commands.
+BR-02. Schema Single Source of Truth: The Project Schema JSON is the canonical
+       authoring state; visual edits and DSL scripts mutate the same schema.
+BR-03. Server-Side Financial Authority: All prices, discounts, taxes, shipping,
+       and totals are calculated exclusively on the backend in integer minor
+       units.
+BR-04. Atomic Inventory Integrity: Stock is deducted atomically upon order
+       acceptance and restored deterministically upon eligible cancellation or
+       payment failure.
+BR-05. Historical Immutability: Finalized orders snapshot product titles, SKUs,
+       and unit prices at order time; future catalog edits never rewrite past
+       invoices.
+BR-06. Mandatory Full-Table Seeding: Every domain table in an exported database
+       MUST include realistic, referentially intact sample records.
+BR-07. Zero-Trust Ownership: Every user-scoped resource route must verify
+       resource ownership against the authenticated server session/token.
+BR-08. Secret Isolation: Studio API keys (DeepSeek), private signing keystores,
+       and developer credentials MUST NEVER appear in exported source code,
+       client bundles, or diagnostic logs.
+BR-09. Admin Credential Hygiene: Initial full-stack admin setup enforces a
+       minimum 12-character password with complexity rules; default weak
+       passwords are prohibited in production mode.
+BR-10. Idempotent External Events: Duplicate payment gateway webhooks or client
+       retries with the same idempotency key must have zero side effects.
+BR-11. Clean Code & Commenting Mandate: No pre-built BE module may be admitted
+       to the Studio Registry without passing strict TypeScript, Clean
+       Architecture linting, and inline documentation review.
+BR-12. Explicit Draft Approval: Automated AI audit repairs operate on isolated
+       drafts and never overwrite the user's active project without explicit
+       confirmation.
+BR-13. Platform Store Compliance: Production distribution to Google Play (AAB),
+       Apple App Store (IPA), and Microsoft Store (MSIX) requires operator-owned
+       developer accounts and signing certificates.
+BR-14. Offline Authoring Guarantee: Core visual editing, manual DSL validation,
+       local preview, and source export must never hard-block on AI API status.
+BR-15. Safe Recovery Precedence: Database restore operations must verify
+       archive integrity (SHA-256) prior to replacing any active database file.
+
+================================================================================
+10. NON-FUNCTIONAL REQUIREMENTS (NFR-01 THROUGH NFR-12)
+================================================================================
+
+NFR-01. Performance:
+        - Studio FE JS chunks < 500 kB; generated web apps target Lighthouse
+          Performance >= 90, FCP < 1.5s, LCP < 2.5s, CLS < 0.1.
+        - API p95 latency < 200ms for catalog reads and < 500ms for checkout
+          transactions under standard pilot load.
+NFR-02. Security & OWASP Compliance:
+        - 100% parameterized queries, strict CSP/HSTS/CORS headers, Argon2id
+          password hashing, rate limiting, and zero high/critical CVEs in
+          exported dependency trees.
+NFR-03. Maintainability & Clean Code:
+        - Modular Clean Architecture, strict TypeScript, ESLint/Prettier
+          compliance, and comprehensive inline comments explaining domain logic
+          and extension points.
+NFR-04. Reliability & Atomicity:
+        - ACID transactions for all multi-table mutations; graceful error
+          handling with structured RFC 7807 Problem Details API responses.
+NFR-05. Scalability:
+        - Stateless backend API design supporting horizontal scaling behind
+          load balancers when paired with PostgreSQL.
+NFR-06. Accessibility:
+        - WCAG 2.1 Level AA compliance across desktop, tablet, and mobile
+          viewports, including keyboard navigation and reduced-motion support.
+NFR-07. Usability & Ergonomics:
+        - Intuitive visual studio with instant preview, clear DSL error
+          diagnostics, and one-click test deployment/export flows.
+NFR-08. Portability & Runtime Transparency:
+        - Standardized Node.js 24 LTS runtime; explicit pre-flight environment
+          checks for Android (SDK/JDK), Apple (Xcode), and Windows toolchains.
+NFR-09. Observability:
+        - Structured JSON logging with correlation IDs, `/health` & `/ready`
+          probes, and redacted sensitive fields.
+NFR-10. Data Integrity & Recovery:
+        - Foreign key enforcement, checksum-verified backups, and idempotent
+          migrations/seeders.
+NFR-11. Privacy & Compliance Readiness:
+        - Clear disclosure of project context sent to DeepSeek API; support for
+          user data export and soft-delete/anonymization hooks for GDPR/CCPA.
+NFR-12. Internationalization (i18n) & Localization (l10n):
+        - Multi-currency minor-unit formatting, timezone-aware ISO 8601 UTC
+          timestamps, and externalized UI string dictionaries for localization.
+
+================================================================================
+11. RISKS, DEPENDENCIES, ASSUMPTIONS & MITIGATION REGISTER
+================================================================================
+
+ID   | Risk / Dependency                  | Severity | Mitigation Strategy
+-----|------------------------------------|----------|--------------------------
+R-01 | DeepSeek API outage, latency, or   | High     | Full offline/manual DSL &
+     | rate-limit exhaustion              |          | visual authoring parity.
+R-02 | AI attempts to hallucinate invalid | Medium   | Strict AST DSL validator
+     | modules or raw code                |          | + 3x bounded self-repair.
+R-03 | macOS hardware requirement for     | High     | Export clean Xcode bundle
+     | compiling signed iOS/iPadOS IPAs   |          | locally + cloud macOS CI.
+R-04 | Local workstation missing Android  | Medium   | Automated Build Agent
+     | SDK, JDK, or Windows MSIX tools    |          | pre-flight diagnostics.
+R-05 | Security vulnerability discovered  | High     | Versioned Module Registry
+     | in a pre-built FE/BE code block    |          | + automated SAST/SCA CI.
+R-06 | Browser storage eviction losing    | Medium   | Auto-reminders + 1-click
+     | unsaved local Studio projects      |          | Schema JSON/DSL export.
+R-07 | Live payment gateway compliance    | High     | Sandbox-first verification
+     | and regional tax/legal regulations |          | + merchant launch sign-off.
+
+================================================================================
+12. RELEASE ACCEPTANCE, QA VERIFICATION GATES & SIGN-OFF
+================================================================================
+
+A release of TemplateForge Studio v2.0 is eligible for sign-off ONLY when all
+of the following verification gates pass with documented evidence:
+
+Gate 1: Automated Engineering & Quality Suite (`npm run verify:agent`)
+- TypeScript strict type-check passes with 0 errors.
+- Frontend bundle budget check passes (all chunks < 500 kB).
+- Unit, Integration, and E2E Playwright suites pass 100%.
+- SAST security scan and dependency audit report 0 Critical/High issues.
+
+Gate 2: DeepSeek DSL Orchestration Verification
+- End-to-end test confirms DeepSeek builds a complete application across all 4
+  stages (Plan, DB, BE, FE) emitting 100% valid DSL and 0% raw code.
+- Controlled fault injection verifies rollback and bounded self-repair.
+
+Gate 3: Big Tech Code Block & Database Seeding Audit
+- Exported Full-Stack ZIP boots in a clean container with Studio stopped.
+- Manual & automated code review verifies Clean Architecture, OWASP controls,
+  and comprehensive inline comments across BE services.
+- Automated DB inspection confirms EVERY domain table is populated with rich,
+  referentially intact sample records.
+
+Gate 4: Ephemeral Test Deployment & Multi-Platform Packaging Matrix
+- 1-Click Test Deployment provisions a live HTTPS staging app in < 90 seconds.
+- Build Agent produces valid, tested artifacts for:
+  [ ] Android APK & AAB
+  [ ] iOS & iPadOS Xcode Bundle / IPA (via macOS runner)
+  [ ] Tablet-Optimized Profile (Landscape/Portrait)
+  [ ] Windows Desktop Package (.exe / .msix)
+
+Gate 5: Formal Stakeholder Sign-Off
+- VP of Product / Product Owner:       _______________________ Date: __________
+- Principal / Lead Solution Architect: _______________________ Date: __________
+- Head of Engineering (FE/BE/DB):      _______________________ Date: __________
+- Head of Information Security & QA:   _______________________ Date: __________
+- DevOps & Release Engineering Lead:   _______________________ Date: __________
+
+================================================================================
+13. APPENDIX A: REFERENCE DSL COMMAND GRAMMAR & WORKFLOW EXAMPLES
+================================================================================
+
+Below is a representative example of how DeepSeek AI orchestrates an entire
+Big Tech-grade ecommerce application using concise DSL commands—without writing
+a single line of raw HTML, CSS, TypeScript, or SQL:
+
+```dsl
+# ------------------------------------------------------------------------------
+# STAGE 1: PROJECT & ARCHITECTURE INITIALIZATION
+# ------------------------------------------------------------------------------
+INIT_PROJECT name="ChronoVault Luxury Watches" domain="ecommerce" locale="en-US" currency="USD"
+ENABLE_PLATFORMS targets=["web", "android_apk", "android_aab", "ios", "ipados", "tablet", "windows_desktop"]
+
+# ------------------------------------------------------------------------------
+# STAGE 2: DATABASE SCHEMA & MANDATORY RICH SEEDING (ALL TABLES)
+# ------------------------------------------------------------------------------
+DB_USE_ENGINE primary="postgresql" local_dev="sqlite_wal"
+DB_ENABLE_MODULES modules=["users_rbac", "catalog_variants", "inventory_ledger", "orders_fsm", "payments_idempotent", "coupons", "reviews", "support_tickets", "cms_policies", "audit_logs"]
+DB_SEED_DOMAIN preset="luxury_watches" records_per_table="rich" ensure_all_tables_populated=true
+
+# ------------------------------------------------------------------------------
+# STAGE 3: BACKEND CLEAN ARCHITECTURE, LOGIC & SECURITY
+# ------------------------------------------------------------------------------
+BE_ENABLE_SECURITY auth="jwt_refresh_rotation" hash="argon2id" rbac=true abac_ownership=true rate_limit="strict" owasp_headers=true
+BE_CONFIGURE_COMMERCE pricing="server_authoritative_minor_units" inventory_lock="pessimistic_tx" payment_providers=["cod", "stripe_sandbox", "vnpay_sandbox"]
+BE_CODE_STANDARDS architecture="clean_ddd" strict_ts=true detailed_comments=true openapi_spec=true
+
+# ------------------------------------------------------------------------------
+# STAGE 4: PREMIUM FRONTEND UI/UX & MULTI-DEVICE LAYOUTS
+# ------------------------------------------------------------------------------
+FE_APPLY_THEME preset="editorial_luxury_dark" mode="dark_light_toggle" typography="playfair_inter" motion="gpu_subtle"
+FE_ADD_PAGE route="/" layout="hero_cinematic_grid" blocks=["navbar_glass", "hero_video_banner", "featured_collection_cards", "trust_metrics", "editorial_story", "footer_enterprise"]
+FE_ADD_PAGE route="/catalog" layout="tablet_master_detail" blocks=["faceted_filter_rail", "product_grid_variants", "quick_view_drawer"]
+FE_ADD_PAGE route="/admin" layout="saas_command_dashboard" guard="role:admin,manager" blocks=["kpi_analytics_row", "orders_fsm_table", "inventory_manager", "support_ticket_desk"]
+FE_ENABLE_ADAPTIVE_PROFILES ipad_split_view=true tablet_rail_nav=true windows_native_chrome=true
+
+# ------------------------------------------------------------------------------
+# STAGE 5: TEST DEPLOYMENT & PACKAGING TARGETS
+# ------------------------------------------------------------------------------
+DEPLOY_STAGING mode="ephemeral_test" ttl_hours=48 seed_db=true
+PACKAGE_APP targets=["apk", "aab", "ios_bundle", "ipados_bundle", "windows_msix"]
+```
+
+================================================================================
+END OF DOCUMENT (TFS-BRD-2026-002)
+================================================================================
