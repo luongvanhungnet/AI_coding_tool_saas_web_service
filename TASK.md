@@ -58,7 +58,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T23` | Security validator hardening (`assertSafeObject`, `sanitizeCsvCell`, `isSafeUrl`) | `packages/core` | P0 | — | `G` | commit 25287c6, 35 core / 226 total |
 | [x] | `T24` | Template lockfile integrity verifier (`verifyTemplateLock`) | `packages/core` | P1 | `T05` | `G2` | commit 665cd8d, 41 core / 232 total |
 | [x] | `T25` | Commerce coupon redemption caps, min-subtotal & CSV export hardening | `packages/core` | P1 | `T08` | `G2` | commit 83d492e, 15 sales / 56 core+sales / 236 total |
-| [ ] | `T26` | AES-256-GCM key rotation & tamper/wrong-key error handling | `apps/server` | P1 | `T01` | `H` |
+| [x] | `T26` | AES-256-GCM key rotation & tamper/wrong-key error handling | `apps/server` | P1 | `T01` | `H` | commit 66ba46d, 19 server / 241 total |
 | [ ] | `T27` | Relevant-template retriever determinism, alias boost & budget cap | `packages/core` | P1 | `T02` | `H` |
 | [ ] | `T28` | Project audit oscillation & no-op repair loop detection | `apps/server`, `packages/core` | P1 | `T04` | `H2` |
 | [ ] | `T29` | Server demo catalog idempotency & `seed-demo-catalog --verify` | `apps/server`, `packages/core`, `scripts/` | P1 | — | `H` |
@@ -659,7 +659,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ## Track H: Studio Server, Auth, Audit & Demo Catalog (`apps/server`, `packages/core`)
 
-### [ ] T26 — AES-256-GCM key rotation & tamper/wrong-key error handling
+### [x] T26 — AES-256-GCM key rotation & tamper/wrong-key error handling — commit 66ba46d, 19 server / 241 total pass
 - **Workspace**: `apps/server`
 - **Priority**: P1 | **Depends On**: `T01` | **Parallel Group**: `H`
 - **Target Files**:
