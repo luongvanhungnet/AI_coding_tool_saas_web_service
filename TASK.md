@@ -50,7 +50,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T15` | Eliminate 1.46 MB Studio bundle bloat (replace `lucide-react` wildcard) | `packages/templates`, `apps/studio` | P1 | — | `D` | commit 619f86e, 5 templates / 110 total |
 | [ ] | `T16` | Automated Playwright accessibility & keyboard navigation suite | `apps/studio`, `tests/e2e` | P1 | — | `D` |
 | [x] | `T17` | 100-template render smoke test & Studio-vs-Generator parity audit | `packages/templates`, `packages/generator` | P1 | `T15` | `D2` | commit d4e6fce, 101 templates+generator / 200 total |
-| [ ] | `T18` | IndexedDB versioned migration, quota recovery & export secret guard | `apps/studio` | P2 | `T05` | `D2` |
+| [x] | `T18` | IndexedDB versioned migration, quota recovery & export secret guard | `apps/studio` | P2 | `T05` | `D2` | commit 22d1879, 9 storage / 209 total |
 | [ ] | `T19` | Cross-platform `build-agent` SDK detection, build queue & error codes | `apps/build-agent` | P1 | — | `E` |
 | [ ] | `T20` | Unified agent verification harness (`scripts/verify-all.mjs --json`) | `scripts/`, root | P0 | `T06`, `T09`, `T10`, `T15` | `F` |
 
@@ -451,7 +451,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T18 — IndexedDB versioned migration, quota recovery & export secret guard
+### [x] T18 — IndexedDB versioned migration, quota recovery & export secret guard — `22d1879`, 9 storage / 209 total tests pass
 - **Workspace**: `apps/studio`
 - **Priority**: P2 | **Depends On**: `T05` | **Parallel Group**: `D2`
 - **Target Files**:
