@@ -72,7 +72,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T37` | Studio store undo/redo, selection reset & dirty-state unit tests | `apps/studio` | P1 | `T18` | `J` | commit 0d37b3e, 8 store / 290 total |
 | [x] | `T38` | Preview namespace isolation & store reset collision guard | `apps/studio` | P1 | — | `J` | commit dd2c184, 12 storage / 293 total |
 | [x] | `T39` | Safe download & ZIP export filename sanitization + secret guard | `apps/studio` | P1 | `T15` | `J2` |
-| [ ] | `T40` | DataManager & CommandEditor inline validation & CSV/JSON import guard | `apps/studio` | P2 | `T37` | `J2` |
+| [x] | `T40` | DataManager & CommandEditor inline validation & CSV/JSON import guard | `apps/studio` | P2 | `T37` | `J2` |
 | [ ] | `T41` | Build-agent pairing token rotation, constant-time auth & lockout | `apps/build-agent` | P0 | `T19` | `K` |
 | [ ] | `T42` | Build-agent `realpath` symlink jail & workspace disk-quota cleanup | `apps/build-agent` | P1 | `T19` | `K` |
 | [ ] | `T43` | Build-agent local HTTP host SPA fallback, MIME types & clean shutdown | `apps/build-agent` | P1 | `T19` | `K` |
@@ -942,7 +942,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T40 — DataManager & CommandEditor inline validation & CSV/JSON import guard
+### [x] T40 — DataManager & CommandEditor inline validation & CSV/JSON import guard — commit 18eeaf0, 10 focused / 303 unit / 14 e2e pass
 - **Workspace**: `apps/studio`
 - **Priority**: P2 | **Depends On**: `T37` | **Parallel Group**: `J2`
 - **Target Files**:
