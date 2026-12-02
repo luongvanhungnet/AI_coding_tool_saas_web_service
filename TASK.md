@@ -78,7 +78,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T43` | Build-agent local HTTP host SPA fallback, MIME types & clean shutdown | `apps/build-agent` | P1 | `T19` | `K` |
 | [x] | `T44` | Build-agent job cancellation, log ring-buffer & stale-job recovery | `apps/build-agent` | P1 | `T19`, `T42` | `K2` |
 | [x] | `T45` | Build-agent `/api/env` Android/JDK remediation contract & docs sync | `apps/build-agent`, root | P2 | `T41`, `T43` | `K2` |
-| [ ] | `T46` | Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean` | `scripts/` | P1 | `T20` | `L` |
+| [x] | `T46` | Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean` | `scripts/` | P1 | `T20` | `L` |
 | [ ] | `T47` | Legacy 2D Game Studio (`server.js`) automated health & starter tests | root, `tests/` | P1 | — | `L` |
 | [ ] | `T48` | Examples DSL regression suite (`compile-dsl --check` + `openapi.json`) | `packages/generator`, `examples/` | P1 | — | `L` |
 | [ ] | `T49` | Docs & CLI flag consistency checker (`scripts/check-docs.mjs`) | `scripts/`, root | P2 | `T46` | `L2` |
@@ -1064,7 +1064,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ## Track L: Tooling, CI Gates, Documentation & Legacy Guard (`scripts/`, root, `tests/e2e`)
 
-### [ ] T46 — Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean`
+### [x] T46 — Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean` — commit c955bc2, 5 verification stages / 310 unit pass
 - **Workspace**: `scripts/`
 - **Priority**: P1 | **Depends On**: `T20` | **Parallel Group**: `L`
 - **Target Files**:
