@@ -1,9 +1,12 @@
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  CommerceEngine,
   createEmptyProject,
   createSnapshot,
   CURRENT_SCHEMA_VERSION,
+  DataEngine,
+  LocalAuthEngine,
   type Project,
   type ProjectSnapshot,
 } from '@templateforge/core';
@@ -24,10 +27,22 @@ import {
   type UpgradeableTransaction,
 } from '../src/storage/indexedDb';
 import { sanitizeProjectForExport, useStudioStore } from '../src/store/useStudioStore';
-import { previewNamespace } from '../src/utils/previewNamespace';
+import {
+  designNamespace,
+  getPreviewStoreKeys,
+  previewNamespace,
+  resetPreviewStore,
+  sanitizeProjectId,
+} from '../src/utils/previewNamespace';
 
-class MemoryLocalStorage implements Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
+class MemoryLocalStorage implements Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'> {
   private readonly map = new Map<string, string>();
+  get length(): number {
+    return this.map.size;
+  }
+  key(index: number): string | null {
+    return Array.from(this.map.keys())[index] ?? null;
+  }
   getItem(key: string): string | null {
     return this.map.has(key) ? this.map.get(key)! : null;
   }
@@ -699,5 +714,297 @@ describe('apps/studio IndexedDB storage adapter, versioned migration, quota reco
       .importProjectJson(JSON.stringify(makeLegacy090Project('imported_quota')));
     expect(quotaImport.ok).toBe(false);
     expect(quotaImport.error).toMatch(/quota/i);
+  });
+
+  it('sanitizes invalid/empty/spoofed projectIds without collisions while preserving tf_preview_<projectId> backward compatibility', () => {
+    const sharedCollections = createEmptyProject({ id: 'base', name: 'Base' }).collections;
+
+    // 1. Valid IDs keep exact tf_preview_<projectId>_<hash> and studio_design_<projectId> conventions
+    for (const validId of ['shop', 'proj_1', 'store-alpha-2026', 'A', 'default', 'open_healthy']) {
+      expect(sanitizeProjectId(validId)).toBe(validId);
+      const ns = previewNamespace({ id: validId, collections: sharedCollections });
+      expect(ns.startsWith(`tf_preview_${validId}_`)).toBe(true);
+      expect(ns).toMatch(/^tf_preview_[A-Za-z0-9][A-Za-z0-9_-]*_[0-9a-z]+$/);
+      expect(designNamespace(validId)).toBe(`studio_design_${validId}`);
+    }
+
+    // 2. Empty, whitespace-only, and non-string IDs normalize safely and deterministically
+    const emptyNs = previewNamespace({ id: '', collections: sharedCollections });
+    const spaceNs = previewNamespace({ id: '   \t\n  ', collections: sharedCollections });
+    const nullNs = previewNamespace({
+      id: null as unknown as string,
+      collections: sharedCollections,
+    });
+    const undefNs = previewNamespace({
+      id: undefined as unknown as string,
+      collections: sharedCollections,
+    });
+    expect(emptyNs).toMatch(/^tf_preview_[A-Za-z0-9][A-Za-z0-9_-]*_[0-9a-z]+$/);
+    expect(emptyNs).not.toContain('tf_preview__');
+    expect(spaceNs).toBe(emptyNs);
+    expect(nullNs).toBe(emptyNs);
+    expect(undefNs).toBe(emptyNs);
+
+    // Empty ID never collides with a valid project literally named "default"
+    const validDefaultNs = previewNamespace({ id: 'default', collections: sharedCollections });
+    expect(emptyNs).not.toBe(validDefaultNs);
+
+    // 3. Prefix spoofing, path traversal, trailing whitespace, special chars, and long IDs never collide
+    const candidateIds = [
+      'shop',
+      'shop ',
+      ' shop',
+      '../shop',
+      '../../shop',
+      'tf_preview_shop',
+      'TF_PREVIEW_shop',
+      'tf_data_tf_preview_shop',
+      'tf_cart_shop',
+      'tf_auth_shop',
+      'studio_design_shop',
+      'proj-1',
+      'proj_1',
+      'proj/1',
+      'proj:1',
+      'proj*1',
+      'proj\x001',
+      '///',
+      '???',
+      'a'.repeat(90),
+      `${'a'.repeat(90)}b`,
+    ];
+
+    const seenNamespaces = new Set<string>();
+    for (const rawId of candidateIds) {
+      const safeId = sanitizeProjectId(rawId);
+      const ns = previewNamespace({ id: rawId, collections: sharedCollections });
+      expect(safeId).toMatch(/^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$/);
+      expect(safeId.toLowerCase().startsWith('tf_preview_')).toBe(false);
+      expect(safeId.toLowerCase().startsWith('tf_data_')).toBe(false);
+      expect(safeId.toLowerCase().startsWith('tf_cart_')).toBe(false);
+      expect(safeId.toLowerCase().startsWith('tf_auth_')).toBe(false);
+      expect(safeId.toLowerCase().startsWith('studio_design_')).toBe(false);
+      expect(ns).toMatch(/^tf_preview_[A-Za-z0-9][A-Za-z0-9_-]*_[0-9a-z]+$/);
+      expect(ns).not.toContain('..');
+      expect(ns).not.toContain('/');
+      expect(ns).not.toContain('\0');
+      expect(seenNamespaces.has(ns)).toBe(false);
+      seenNamespaces.add(ns);
+    }
+  });
+
+  it('isolates preview DataEngine, CommerceEngine, and LocalAuthEngine storage between two projects and scopes resetPreviewStore strictly', async () => {
+    const ls = new MemoryLocalStorage();
+
+    // Two e-commerce projects whose IDs deliberately share a prefix ("shop" vs "shop_b")
+    const projectA: Project = {
+      ...createProjectFromCompleteTemplate('project.ecommerce_store', 'Shop Alpha'),
+      id: 'shop',
+    };
+    const projectB: Project = {
+      ...createProjectFromCompleteTemplate('project.ecommerce_store', 'Shop Beta'),
+      id: 'shop_b',
+    };
+    // Third project whose ID is literally "shop_<seedHashA>" to verify prefix-collision immunity
+    const nsA = previewNamespace(projectA);
+    const seedHashA = nsA.slice('tf_preview_shop_'.length);
+    const projectC: Project = {
+      ...createProjectFromCompleteTemplate('project.ecommerce_store', 'Shop Hash Lookalike'),
+      id: `shop_${seedHashA}`,
+    };
+    // Fourth project with spoofed/traversal ID targeting "shop"
+    const projectSpoof: Project = {
+      ...createProjectFromCompleteTemplate('project.ecommerce_store', 'Spoofed Shop'),
+      id: '../tf_preview_shop',
+    };
+
+    const nsB = previewNamespace(projectB);
+    const nsC = previewNamespace(projectC);
+    const nsSpoof = previewNamespace(projectSpoof);
+
+    expect(new Set([nsA, nsB, nsC, nsSpoof]).size).toBe(4);
+    expect(nsA).toBe(`tf_preview_shop_${seedHashA}`);
+    expect(nsB.startsWith('tf_preview_shop_b_')).toBe(true);
+    expect(nsC.startsWith(`tf_preview_shop_${seedHashA}_`)).toBe(true);
+
+    // Populate real engines for Project A, Project B, Project C, and Spoofed project on the same storage
+    const dataA = new DataEngine({ collections: projectA.collections, namespace: nsA, storage: ls });
+    const commerceA = new CommerceEngine({ dataEngine: dataA, namespace: nsA, storage: ls });
+    const authA = new LocalAuthEngine({ namespace: nsA, storage: ls });
+
+    const dataB = new DataEngine({ collections: projectB.collections, namespace: nsB, storage: ls });
+    const commerceB = new CommerceEngine({ dataEngine: dataB, namespace: nsB, storage: ls });
+    const authB = new LocalAuthEngine({ namespace: nsB, storage: ls });
+
+    const dataC = new DataEngine({ collections: projectC.collections, namespace: nsC, storage: ls });
+    const dataSpoof = new DataEngine({ collections: projectSpoof.collections, namespace: nsSpoof, storage: ls });
+
+    const validCategory = String(
+      projectA.collections.find((c) => c.id === 'products')?.seedData?.[0]?.category ?? 'General',
+    );
+
+    // Mutate Project A
+    const createdA = dataA.createRecord('products', {
+      id: 'prod_only_a',
+      sku: 'ALPHA-1',
+      name: 'Alpha Exclusive Jacket',
+      category: validCategory,
+      price: 199,
+      stock: 12,
+      description: 'Only in Project A',
+    });
+    expect(createdA.ok).toBe(true);
+    expect(commerceA.addToCart('prod_only_a', 2).ok).toBe(true);
+    expect(
+      (await authA.register({ name: 'Alice A', email: 'alice@alpha.test', password: 'Password123!' })).ok,
+    ).toBe(true);
+    ls.setItem(nsA, JSON.stringify({ marker: 'direct-preview-a' }));
+
+    // Also plant a stale seed revision key for Project A plus non-preview keys that must survive reset
+    const staleKeyA = `tf_data_tf_preview_shop_stale99`;
+    ls.setItem(staleKeyA, JSON.stringify({ products: [{ id: 'stale_a' }] }));
+    const designKeyA = `tf_data_${designNamespace(projectA.id)}`;
+    ls.setItem(designKeyA, JSON.stringify({ products: [{ id: 'design_a' }] }));
+    ls.setItem(LAST_PROJECT_KEY, projectA.id);
+
+    // Mutate Project B, C, and Spoofed project
+    const createdB = dataB.createRecord('products', {
+      id: 'prod_only_b',
+      sku: 'BETA-1',
+      name: 'Beta Exclusive Coat',
+      category: validCategory,
+      price: 249,
+      stock: 8,
+      description: 'Only in Project B',
+    });
+    expect(createdB.ok).toBe(true);
+    expect(commerceB.addToCart('prod_only_b', 1).ok).toBe(true);
+    expect(
+      (await authB.register({ name: 'Bob B', email: 'bob@beta.test', password: 'Password123!' })).ok,
+    ).toBe(true);
+    ls.setItem(nsB, JSON.stringify({ marker: 'direct-preview-b' }));
+
+    expect(
+      dataC.createRecord('products', {
+        id: 'prod_only_c',
+        sku: 'CHARLIE-1',
+        name: 'Charlie Lookalike Item',
+        category: validCategory,
+        price: 120,
+        stock: 5,
+        description: 'Only in Project C',
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      dataSpoof.createRecord('products', {
+        id: 'prod_only_spoof',
+        sku: 'SPOOF-1',
+        name: 'Spoofed Item',
+        category: validCategory,
+        price: 99,
+        stock: 3,
+        description: 'Only in Spoofed Project',
+      }).ok,
+    ).toBe(true);
+
+    // Verify Project A writes never leaked into Project B or C
+    const reloadBBefore = new DataEngine({ collections: projectB.collections, namespace: nsB, storage: ls });
+    expect(reloadBBefore.listRecords('products').some((p) => p.id === 'prod_only_a')).toBe(false);
+    expect(reloadBBefore.listRecords('products').some((p) => p.id === 'prod_only_b')).toBe(true);
+
+    // Reset ONLY Project A's preview store
+    const resetResult = resetPreviewStore(projectA, { storage: ls });
+    expect(resetResult.namespace).toBe(nsA);
+    expect(resetResult.projectId).toBe('shop');
+    expect(resetResult.removedKeys).toContain(nsA);
+    expect(resetResult.removedKeys).toContain(`tf_data_${nsA}`);
+    expect(resetResult.removedKeys).toContain(`tf_cart_${nsA}`);
+    expect(resetResult.removedKeys).toContain(`tf_auth_${nsA}_users`);
+    expect(resetResult.removedKeys).toContain(`tf_auth_${nsA}_session`);
+    expect(resetResult.removedKeys).toContain(staleKeyA);
+
+    // Project A's preview keys are cleared and re-initializing reloads only original seed records
+    for (const key of getPreviewStoreKeys(nsA)) {
+      expect(ls.getItem(key)).toBeNull();
+    }
+    expect(ls.getItem(staleKeyA)).toBeNull();
+    const reloadAAfter = new DataEngine({ collections: projectA.collections, namespace: nsA, storage: ls });
+    const commerceAAfter = new CommerceEngine({ dataEngine: reloadAAfter, namespace: nsA, storage: ls });
+    const authAAfter = new LocalAuthEngine({ namespace: nsA, storage: ls });
+    expect(reloadAAfter.listRecords('products').some((p) => p.id === 'prod_only_a')).toBe(false);
+    expect(commerceAAfter.getCart()).toHaveLength(0);
+    expect(authAAfter.getCurrentUser()).toBeNull();
+
+    // Project B, Project C (hash-lookalike), Spoofed project, design storage, and Studio metadata are 100% intact
+    const reloadBAfter = new DataEngine({ collections: projectB.collections, namespace: nsB, storage: ls });
+    const commerceBAfter = new CommerceEngine({ dataEngine: reloadBAfter, namespace: nsB, storage: ls });
+    const authBAfter = new LocalAuthEngine({ namespace: nsB, storage: ls });
+    expect(reloadBAfter.listRecords('products').some((p) => p.id === 'prod_only_b')).toBe(true);
+    expect(commerceBAfter.getCart()).toMatchObject([{ productId: 'prod_only_b', quantity: 1 }]);
+    expect(authBAfter.getCurrentUser()?.email).toBe('bob@beta.test');
+    expect(ls.getItem(nsB)).toBe(JSON.stringify({ marker: 'direct-preview-b' }));
+
+    const reloadCAfter = new DataEngine({ collections: projectC.collections, namespace: nsC, storage: ls });
+    expect(reloadCAfter.listRecords('products').some((p) => p.id === 'prod_only_c')).toBe(true);
+
+    const reloadSpoofAfter = new DataEngine({
+      collections: projectSpoof.collections,
+      namespace: nsSpoof,
+      storage: ls,
+    });
+    expect(reloadSpoofAfter.listRecords('products').some((p) => p.id === 'prod_only_spoof')).toBe(true);
+
+    expect(ls.getItem(designKeyA)).toBe(JSON.stringify({ products: [{ id: 'design_a' }] }));
+    expect(ls.getItem(LAST_PROJECT_KEY)).toBe(projectA.id);
+  });
+
+  it('supports minimal non-enumerable storage adapters and includeStaleRevisions=false in resetPreviewStore without cross-project impact', () => {
+    const rawMap = new Map<string, string>();
+    const minimalStorage = {
+      getItem: (key: string) => (rawMap.has(key) ? rawMap.get(key)! : null),
+      setItem: (key: string, value: string) => {
+        rawMap.set(key, value);
+      },
+      removeItem: (key: string) => {
+        rawMap.delete(key);
+      },
+    };
+
+    const projectA = createEmptyProject({ id: 'min_a', name: 'Minimal A' });
+    const projectB = createEmptyProject({ id: 'min_b', name: 'Minimal B' });
+    const nsA = previewNamespace(projectA);
+    const nsB = previewNamespace(projectB);
+
+    minimalStorage.setItem(`tf_data_${nsA}`, '{"items":[1]}');
+    minimalStorage.setItem(`tf_cart_${nsA}`, '{"cart":[1]}');
+    minimalStorage.setItem(`tf_data_${nsB}`, '{"items":[2]}');
+
+    const resMinimal = resetPreviewStore(projectA, { storage: minimalStorage });
+    expect(resMinimal.removedKeys.sort()).toEqual([`tf_cart_${nsA}`, `tf_data_${nsA}`]);
+    expect(minimalStorage.getItem(`tf_data_${nsA}`)).toBeNull();
+    expect(minimalStorage.getItem(`tf_data_${nsB}`)).toBe('{"items":[2]}');
+
+    // With enumerable storage and includeStaleRevisions: false, stale revision keys stay untouched
+    const ls = new MemoryLocalStorage();
+    const staleA = 'tf_data_tf_preview_min_a_oldrev1';
+    ls.setItem(`tf_data_${nsA}`, '{"items":[1]}');
+    ls.setItem(staleA, '{"items":[0]}');
+    const resExactOnly = resetPreviewStore(projectA, { storage: ls, includeStaleRevisions: false });
+    expect(resExactOnly.removedKeys).toEqual([`tf_data_${nsA}`]);
+    expect(ls.getItem(`tf_data_${nsA}`)).toBeNull();
+    expect(ls.getItem(staleA)).toBe('{"items":[0]}');
+
+    // Empty-ID project reset never wipes a valid project literally named "default"
+    const emptyProj = { id: '', collections: projectA.collections };
+    const defaultProj = { id: 'default', collections: projectA.collections };
+    const emptyNs = previewNamespace(emptyProj);
+    const defaultNs = previewNamespace(defaultProj);
+    ls.setItem(`tf_data_${emptyNs}`, '{"items":["empty"]}');
+    ls.setItem(`tf_data_${defaultNs}`, '{"items":["default"]}');
+
+    resetPreviewStore(emptyProj, { storage: ls });
+    expect(ls.getItem(`tf_data_${emptyNs}`)).toBeNull();
+    expect(ls.getItem(`tf_data_${defaultNs}`)).toBe('{"items":["default"]}');
   });
 });

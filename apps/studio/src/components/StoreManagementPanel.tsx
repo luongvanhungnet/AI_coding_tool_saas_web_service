@@ -1,10 +1,11 @@
-import { previewNamespace } from '../utils/previewNamespace';
+import { designNamespace, previewNamespace, resetPreviewStore } from '../utils/previewNamespace';
 import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
   Download,
   Package,
   Plus,
+  RotateCcw,
   ShoppingBag,
   Tag,
   Trash2,
@@ -43,7 +44,7 @@ export const StoreManagementPanel: React.FC = () => {
     });
     const dEngine = new DataEngine({
       collections: project.collections,
-      namespace: `studio_design_${project.id}`,
+      namespace: designNamespace(project.id),
       storage,
     });
     const cEngine = new CommerceEngine({
@@ -147,6 +148,14 @@ export const StoreManagementPanel: React.FC = () => {
     notify('Removed product from catalog', 'info');
   };
 
+  const handleResetPreviewStore = () => {
+    resetPreviewStore(project);
+    previewEngine.resetToSeed();
+    commerce.reset();
+    bump();
+    notify('Reset preview store data for this project to sample records', 'info');
+  };
+
   const handleUpdateOrderStatus = (orderId: string, status: string) => {
     commerce.updateOrderStatus(orderId, status);
     bump();
@@ -238,6 +247,14 @@ export const StoreManagementPanel: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200"
             >
               <Download size={13} /> Export Orders CSV
+            </button>
+            <button
+              type="button"
+              data-testid="store-reset-preview-btn"
+              onClick={handleResetPreviewStore}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700"
+            >
+              <RotateCcw size={13} aria-hidden="true" /> Reset Preview Store
             </button>
             <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white cursor-pointer">
               <Upload size={13} /> Import Products CSV
