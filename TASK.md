@@ -54,7 +54,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T19` | Cross-platform `build-agent` SDK detection, build queue & error codes | `apps/build-agent` | P1 | — | `E` | commit 5b2f703, 6 build-agent / 213 total |
 | [x] | `T20` | Unified agent verification harness (`scripts/verify-all.mjs --json`) | `scripts/`, root | P0 | `T06`, `T09`, `T10`, `T15` | `F` | commit d89d86b, 5/5 offline stages / 213 total |
 | [x] | `T21` | Action engine recursion guard, safe expression eval & trace log | `packages/core` | P1 | — | `G` | commit ed2cc63, 26 core / 217 total |
-| [ ] | `T22` | History manager snapshot compaction & bounded stack cap | `packages/core` | P1 | — | `G` |
+| [x] | `T22` | History manager snapshot compaction & bounded stack cap | `packages/core` | P1 | — | `G` | commit b47e718, 30 core / 221 total |
 | [ ] | `T23` | Security validator hardening (`assertSafeObject`, `sanitizeCsvCell`, `isSafeUrl`) | `packages/core` | P0 | — | `G` |
 | [ ] | `T24` | Template lockfile integrity verifier (`verifyTemplateLock`) | `packages/core` | P1 | `T05` | `G2` |
 | [ ] | `T25` | Commerce coupon redemption caps, min-subtotal & CSV export hardening | `packages/core` | P1 | `T08` | `G2` |
@@ -579,7 +579,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T22 — History manager snapshot compaction & bounded stack cap
+### [x] T22 — History manager snapshot compaction & bounded stack cap — `b47e718`, 30 core / 221 total tests pass
 - **Workspace**: `packages/core`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `G`
 - **Target Files**:
