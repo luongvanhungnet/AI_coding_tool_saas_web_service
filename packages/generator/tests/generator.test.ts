@@ -5,6 +5,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import Fastify from 'fastify';
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
 import { applyCommands, createEmptyProject, ProjectSchema, type ComponentInstance, type Project } from '@templateforge/core';
@@ -25,6 +27,7 @@ import {
   generateAppFiles,
   generateFullStackBundle,
   generateSourceZip,
+  generateStoreSeoModule,
 } from '../src/index.js';
 
 describe('packages/generator — independent source generation & build', () => {
@@ -1664,4 +1667,252 @@ describe('T32 — Exported support ticket lifecycle, rate limiting & admin reply
       fs.rmSync(tempAppDir, { recursive: true, force: true });
     }
   }, 30000);
+});
+
+describe('T33 — Store SEO emitter XML escaping, canonical URLs & JSON-LD validation', () => {
+  async function loadGeneratedSeoModule(project: Project) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-gen-t33-seo-'));
+    const file = path.join(dir, 'seo.mjs');
+    fs.writeFileSync(file, generateStoreSeoModule(project), 'utf8');
+    try {
+      return await import(`${pathToFileURL(file).href}?v=${Date.now()}-${Math.random()}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('escapes all XML entities in sitemap.xml <loc> entries, handles Unicode/Vietnamese slugs, and normalizes trailing slashes & origins', async () => {
+    const prevSiteUrl = process.env.SITE_URL;
+    delete process.env.SITE_URL;
+    const project = createProjectFromCompleteTemplate('project.clothing_store', 'Việt Store & Co');
+    const seoMod = await loadGeneratedSeoModule(project);
+    const app = Fastify({ logger: false });
+
+    try {
+      // Direct helper verification for all 5 XML predefined entities & control character stripping
+      expect(seoMod.escapeXml(`https://shop.vn/?a=1&b=<tag>&c="q"&d='s'\u0000\u001f`)).toBe(
+        'https://shop.vn/?a=1&amp;b=&lt;tag&gt;&amp;c=&quot;q&quot;&amp;d=&apos;s&apos;',
+      );
+      expect(seoMod.getSiteOrigin('  HTTPS://Shop.Example.VN:443///  ')).toBe('https://shop.example.vn');
+      expect(seoMod.getSiteOrigin('http://localhost:4000///')).toBe('http://localhost:4000');
+      expect(seoMod.getSiteOrigin('javascript:alert(1)')).toBe('');
+      expect(seoMod.getSiteOrigin('https://user:pass@shop.example.vn/')).toBe('');
+      expect(seoMod.getSiteOrigin('https://shop.example.vn/?q=1')).toBe('');
+      expect(seoMod.getSiteOrigin('https://shop.example.vn/#frag')).toBe('');
+      expect(seoMod.getSiteOrigin('https://shop.example.vn/subpath')).toBe('');
+
+      const products = [
+        { id: 'áo-dài-truyền-thống-việt-nam', name: 'Áo Dài Truyền Thống', price: 950000, stock: 5 },
+        { id: `combo-a&b<c>d"e'f`, name: 'Special Combo', price: 120000, stock: 3 },
+        { id: '   ', name: 'Blank ID should be skipped', price: 10, stock: 1 },
+        null,
+      ];
+
+      seoMod.registerStoreSeo(app, {
+        siteUrl: '  HTTPS://Shop.Example.VN:443///  ',
+        listProducts: () => products,
+        getProduct: (id: string) => products.find((p) => p && p.id === id) ?? null,
+        project: { name: project.name, description: project.description || '', theme: project.theme },
+      });
+
+      const robotsRes = await app.inject({ method: 'GET', url: '/robots.txt' });
+      expect(robotsRes.statusCode).toBe(200);
+      expect(robotsRes.headers['content-type']).toContain('text/plain');
+      expect(robotsRes.body).toContain('User-agent: *');
+      expect(robotsRes.body).toContain('Disallow: /admin');
+      expect(robotsRes.body).toContain('Disallow: /api/');
+      expect(robotsRes.body).toContain('Sitemap: https://shop.example.vn/sitemap.xml');
+      expect(robotsRes.body).not.toContain('///sitemap.xml');
+
+      const sitemapRes = await app.inject({ method: 'GET', url: '/sitemap.xml' });
+      expect(sitemapRes.statusCode).toBe(200);
+      expect(sitemapRes.headers['content-type']).toContain('application/xml');
+      expect(sitemapRes.body).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+      expect(sitemapRes.body).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
+
+      const locMatches = [...sitemapRes.body.matchAll(/<loc>([\s\S]*?)<\/loc>/g)].map((m) => m[1]);
+      // Root + 2 valid products (blank id and null skipped)
+      expect(locMatches).toEqual([
+        'https://shop.example.vn/',
+        'https://shop.example.vn/products/%C3%A1o-d%C3%A0i-truy%E1%BB%81n-th%E1%BB%91ng-vi%E1%BB%87t-nam',
+        'https://shop.example.vn/products/combo-a%26b%3Cc%3Ed%22e&apos;f',
+      ]);
+
+      // Invariant: zero unescaped XML special characters inside any <loc> entry
+      for (const loc of locMatches) {
+        expect(loc).not.toMatch(/[<>'"]/);
+        expect(loc.replace(/&(?:amp|lt|gt|quot|apos);/g, '')).not.toContain('&');
+      }
+    } finally {
+      await app.close();
+      if (prevSiteUrl === undefined) delete process.env.SITE_URL;
+      else process.env.SITE_URL = prevSiteUrl;
+    }
+  });
+
+  it('safely escapes </script>, HTML tags, and $ replacement tokens in Product and BreadcrumbList JSON-LD and canonical meta tags', async () => {
+    const prevSiteUrl = process.env.SITE_URL;
+    delete process.env.SITE_URL;
+    const maliciousStoreName = `Áo Dài & Co </script><script>alert("store")</script> $& $'`;
+    const project = createProjectFromCompleteTemplate('project.clothing_store', maliciousStoreName);
+    project.theme.currency = 'VND';
+    project.theme.locale = 'vi-VN';
+
+    const seoMod = await loadGeneratedSeoModule(project);
+    const app = Fastify({ logger: false });
+
+    const maliciousProduct = {
+      id: `áo-dài-&-"đặc-biệt"'<1>`,
+      name: `Áo Dài Lụa & Ren </script><script>alert(1)</script> "$&" $' <img src=x onerror=alert(1)>`,
+      description: `Chất liệu <tơ tằm> & "lụa" 'cao cấp' </script><svg onload=alert(2)> $& $\``,
+      sku: 'SKU-</script><script>x()</script>',
+      price: 1250000,
+      stock: 8,
+      imageUrl: '/images/ao-dai.jpg?size=l&ref=</script>',
+    };
+
+    try {
+      seoMod.registerStoreSeo(app, {
+        siteUrl: 'https://shop.example.vn///',
+        listProducts: () => [maliciousProduct],
+        getProduct: (id: string) => (id === maliciousProduct.id ? maliciousProduct : null),
+        renderIndexHtml: () =>
+          '<!doctype html><html lang="vi"><head><title>Default</title></head><body><div id="root"></div></body></html>',
+        project: { name: project.name, description: project.description || '', theme: project.theme },
+      });
+
+      const res = await app.inject({
+        method: 'GET',
+        url: `/products/${encodeURIComponent(maliciousProduct.id)}`,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-type']).toContain('text/html');
+      const html = res.body;
+
+      // Zero unescaped script/HTML injection vectors anywhere in the page
+      expect(html).not.toContain('<script>alert(');
+      expect(html).not.toContain('<img src=x onerror=');
+      expect(html).not.toContain('<svg onload=');
+
+      // Canonical URL normalized cleanly and HTML-escaped
+      const expectedCanonical = `https://shop.example.vn/products/${encodeURIComponent(maliciousProduct.id)}`;
+      expect(html).toContain(`<link rel="canonical" href="${seoMod.escapeHtml(expectedCanonical)}" />`);
+
+      // Title and meta description properly escaped without $&/$' corruption
+      const titleMatch = html.match(/<title>([\s\S]*?)<\/title>/i);
+      expect(titleMatch).toBeTruthy();
+      expect(titleMatch![1]).toBe(seoMod.escapeHtml(`${maliciousProduct.name} | ${maliciousStoreName}`));
+
+      const descMatch = html.match(/<meta name="description" content="([^"]*)" \/>/i);
+      expect(descMatch).toBeTruthy();
+      expect(descMatch![1]).toBe(seoMod.escapeHtml(maliciousProduct.description));
+
+      // Exactly two <script> tags: Product JSON-LD and BreadcrumbList JSON-LD
+      const allScriptOpenTags = html.match(/<script\b/gi) ?? [];
+      expect(allScriptOpenTags).toHaveLength(2);
+
+      const jsonLdBlocks = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi)].map(
+        (m) => m[1],
+      );
+      expect(jsonLdBlocks).toHaveLength(2);
+
+      // Both JSON-LD payloads must escape < to \u003c and contain zero raw < or > or </script
+      for (const rawJson of jsonLdBlocks) {
+        expect(rawJson).not.toContain('<');
+        expect(rawJson).not.toContain('>');
+        expect(rawJson.toLowerCase()).not.toContain('</script');
+        expect(rawJson).toContain('\\u003c/script');
+      }
+
+      const parsedBlocks = jsonLdBlocks.map((raw) => JSON.parse(raw));
+      const productLd = parsedBlocks.find((d) => d['@type'] === 'Product');
+      const breadcrumbLd = parsedBlocks.find((d) => d['@type'] === 'BreadcrumbList');
+
+      expect(productLd).toBeTruthy();
+      expect(productLd['@context']).toMatch(/^https:\/\/schema\.org\/?$/);
+      expect(productLd.name).toBe(maliciousProduct.name);
+      expect(productLd.description).toBe(maliciousProduct.description);
+      expect(productLd.sku).toBe(maliciousProduct.sku);
+      expect(productLd.offers).toEqual({
+        '@type': 'Offer',
+        url: expectedCanonical,
+        priceCurrency: 'VND',
+        price: 1250000,
+        availability: 'https://schema.org/InStock',
+      });
+      expect(productLd.image).toEqual([`https://shop.example.vn${maliciousProduct.imageUrl}`]);
+
+      expect(breadcrumbLd).toBeTruthy();
+      expect(breadcrumbLd['@context']).toMatch(/^https:\/\/schema\.org\/?$/);
+      expect(breadcrumbLd.itemListElement).toEqual([
+        { '@type': 'ListItem', position: 1, name: maliciousStoreName, item: 'https://shop.example.vn/' },
+        { '@type': 'ListItem', position: 2, name: maliciousProduct.name, item: expectedCanonical },
+      ]);
+    } finally {
+      await app.close();
+      if (prevSiteUrl === undefined) delete process.env.SITE_URL;
+      else process.env.SITE_URL = prevSiteUrl;
+    }
+  });
+
+  it('handles missing or invalid base URL fallback cleanly and preserves robots.txt disallow rules', async () => {
+    const prevSiteUrl = process.env.SITE_URL;
+    process.env.SITE_URL = '   ';
+    const project = createProjectFromCompleteTemplate('project.clothing_store', 'Fallback Store');
+    const seoMod = await loadGeneratedSeoModule(project);
+    const app = Fastify({ logger: false });
+
+    const product = {
+      id: 'san-pham-1',
+      name: 'Sản Phẩm Cơ Bản',
+      description: 'Mô tả sản phẩm',
+      price: 'not-a-number',
+      stock: 0,
+      imageUrl: 'javascript:alert(1)',
+    };
+
+    try {
+      seoMod.registerStoreSeo(app, {
+        siteUrl: 'javascript:alert(1)',
+        listProducts: () => [product],
+        getProduct: (id: string) => (id === product.id ? product : null),
+        project: { name: project.name, description: project.description || '', theme: project.theme },
+      });
+
+      // robots.txt keeps disallow rules for /admin and /api/, and omits Sitemap when base URL is missing/invalid
+      const robotsRes = await app.inject({ method: 'GET', url: '/robots.txt' });
+      expect(robotsRes.statusCode).toBe(200);
+      expect(robotsRes.body).toContain('User-agent: *');
+      expect(robotsRes.body).toContain('Allow: /');
+      expect(robotsRes.body).toContain('Disallow: /api/');
+      expect(robotsRes.body).toContain('Disallow: /admin');
+      expect(robotsRes.body).toContain('Disallow: /account');
+      expect(robotsRes.body).toContain('Disallow: /cart');
+      expect(robotsRes.body).not.toContain('Sitemap:');
+
+      // sitemap.xml returns 404 when no valid origin is configured
+      const sitemapRes = await app.inject({ method: 'GET', url: '/sitemap.xml' });
+      expect(sitemapRes.statusCode).toBe(404);
+
+      // Product page falls back to relative canonical URL, excludes unsafe image URL, coerces NaN price to 0, omits BreadcrumbList
+      const prodRes = await app.inject({ method: 'GET', url: '/products/san-pham-1' });
+      expect(prodRes.statusCode).toBe(200);
+      expect(prodRes.body).toContain('<link rel="canonical" href="/products/san-pham-1" />');
+      expect(prodRes.body).not.toContain('javascript:alert(1)');
+
+      const jsonLdBlocks = [...prodRes.body.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi)].map(
+        (m) => JSON.parse(m[1]),
+      );
+      expect(jsonLdBlocks).toHaveLength(1);
+      expect(jsonLdBlocks[0]['@type']).toBe('Product');
+      expect(jsonLdBlocks[0].offers.url).toBe('/products/san-pham-1');
+      expect(jsonLdBlocks[0].offers.price).toBe(0);
+      expect(jsonLdBlocks[0].offers.availability).toBe('https://schema.org/OutOfStock');
+      expect(jsonLdBlocks[0].image).toBeUndefined();
+    } finally {
+      await app.close();
+      if (prevSiteUrl === undefined) delete process.env.SITE_URL;
+      else process.env.SITE_URL = prevSiteUrl;
+    }
+  });
 });
