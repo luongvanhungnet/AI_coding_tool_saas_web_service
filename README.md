@@ -115,6 +115,20 @@ The legacy 2D Game Studio has its own entry point. Run `npm run legacy:game-stud
 
 ## Development checks
 
+Run the unified agent verification harness to execute workspace typecheck, production builds (including the `< 500 kB` Studio bundle chunk budget), Vitest across all workspaces, legacy Game Studio syntax checks, DSL lint/full-stack export/SQLite migration/live `/api/health/ready` smoke checks, and Playwright E2E tests in one command:
+
+```sh
+# Full verification (includes Playwright E2E)
+npm run verify:agent
+
+# Offline CI / fast agent check with deterministic JSON output (skips E2E)
+npm run verify:agent -- --skip-e2e --json
+```
+
+Supported flags: `--json` (machine-readable report; use `npm run -s verify:agent -- --json` or `node scripts/verify-all.mjs --json` to pipe stdout directly to a JSON parser), `--skip-e2e`, `--keep-temp` (preserve OS temp export directories), and `--continue-on-error` (run all stages before exiting non-zero). No live DeepSeek API calls are required.
+
+You can also run individual checks directly:
+
 ```sh
 npm run build
 npm run typecheck

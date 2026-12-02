@@ -20,6 +20,7 @@
     "typecheck": "npm --workspace=@templateforge/core run typecheck && npm --workspace=@templateforge/templates run typecheck && npm --workspace=@templateforge/generator run typecheck && npm --workspace=@templateforge/server run typecheck && npm --workspace=@templateforge/build-agent run typecheck && npm --workspace=@templateforge/studio run typecheck",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "verify:agent": "node scripts/verify-all.mjs",
     "start": "node server.js"
   },
   "engines": {
