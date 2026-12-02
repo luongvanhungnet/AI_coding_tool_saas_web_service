@@ -35,8 +35,8 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | :---: | --- | --- | --- | :---: | --- | :---: |
 | [x] | `T01` | Respect `.env` DeepSeek model/baseUrl & fix reasoning test budget | `apps/server` | P0 | — | `A` | `324dfa1` |
 | [x] | `T02` | Reasoning token accounting & JSON-mode recovery in AI planner | `apps/server`, `packages/core` | P0 | `T01` | `A2` | `d5a406d` |
-| [ ] | `T03` | DeepSeek retry/backoff, `AbortSignal` cancellation & quota fairness | `apps/server`, `apps/studio` | P1 | `T01` | `A2` |
-| [ ] | `T04` | Structured audit diffing & bounded verification feedback payload | `apps/server`, `packages/core` | P1 | `T02` | `A3` |
+| [x] | `T03` | DeepSeek retry/backoff, `AbortSignal` cancellation & quota fairness | `apps/server`, `apps/studio` | P1 | `T01` | `A2` | commit f6bf4c9, 26 server / 295 total |
+| [x] | `T04` | Structured audit diffing & bounded verification feedback payload | `apps/server`, `packages/core` | P1 | `T02` | `A3` | commit f6bf4c9, 5 projectAudit / 295 total |
 | [x] | `T05` | Ordered schema migration registry (`0.9.0` -> `1.0.0` -> `1.1.0`) | `packages/core` | P1 | — | `B` | (2567ad0, core 16 tests, 81 total) |
 | [x] | `T06` | Static DSL linter (`lintCommandScript`) & `compile-dsl --check` | `packages/core`, `scripts/` | P1 | — | `B` | commit a7bd313, 84 tests |
 | [x] | `T07` | Deterministic DSL round-trip for advanced e-commerce features | `packages/core` | P1 | `T06` | `B2` | commit af92dfc, 22 core tests / 87 total |
@@ -48,7 +48,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T13` | Order lifecycle state machine & atomic stock/quota reconciliation | `packages/generator` | P0 | `T09` | `C2` | commit f75248e, 9 sales+vnpay / 104 total |
 | [x] | `T14` | OpenAPI 3.1 contract emission & live route conformance tests | `packages/generator` | P2 | `T10`, `T13` | `C3` | commit 09769bf, 5 openApi / 109 total |
 | [x] | `T15` | Eliminate 1.46 MB Studio bundle bloat (replace `lucide-react` wildcard) | `packages/templates`, `apps/studio` | P1 | — | `D` | commit 619f86e, 5 templates / 110 total |
-| [ ] | `T16` | Automated Playwright accessibility & keyboard navigation suite | `apps/studio`, `tests/e2e` | P1 | — | `D` |
+| [x] | `T16` | Automated Playwright accessibility & keyboard navigation suite | `apps/studio`, `tests/e2e` | P1 | — | `D` | commit cbf4056, 6 a11y + 3 mvp / 14 e2e, 295 unit |
 | [x] | `T17` | 100-template render smoke test & Studio-vs-Generator parity audit | `packages/templates`, `packages/generator` | P1 | `T15` | `D2` | commit d4e6fce, 101 templates+generator / 200 total |
 | [x] | `T18` | IndexedDB versioned migration, quota recovery & export secret guard | `apps/studio` | P2 | `T05` | `D2` | commit 22d1879, 9 storage / 209 total |
 | [x] | `T19` | Cross-platform `build-agent` SDK detection, build queue & error codes | `apps/build-agent` | P1 | — | `E` | commit 5b2f703, 6 build-agent / 213 total |
@@ -141,7 +141,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T03 — DeepSeek retry/backoff, `AbortSignal` cancellation & quota fairness
+### [x] T03 — DeepSeek retry/backoff, `AbortSignal` cancellation & quota fairness — commit f6bf4c9, 26 server / 295 total pass
 - **Workspace**: `apps/server`, `apps/studio`
 - **Priority**: P1 | **Depends On**: `T01` | **Parallel Group**: `A2`
 - **Target Files**:
@@ -166,7 +166,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T04 — Structured audit diffing & bounded verification feedback payload
+### [x] T04 — Structured audit diffing & bounded verification feedback payload — commit f6bf4c9, 5 projectAudit / 295 total pass
 - **Workspace**: `apps/server`, `packages/core`
 - **Priority**: P1 | **Depends On**: `T02` | **Parallel Group**: `A3`
 - **Target Files**:
@@ -434,7 +434,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T16 — Automated Playwright accessibility & keyboard navigation suite
+### [x] T16 — Automated Playwright accessibility & keyboard navigation suite — commit cbf4056, 14 e2e / 295 unit tests pass (headless Edge 158, Ubuntu 26.04)
 - **Workspace**: `apps/studio`, `tests/e2e`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `D`
 - **Target Files**:
