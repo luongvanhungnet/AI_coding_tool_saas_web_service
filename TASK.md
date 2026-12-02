@@ -75,7 +75,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T40` | DataManager & CommandEditor inline validation & CSV/JSON import guard | `apps/studio` | P2 | `T37` | `J2` |
 | [x] | `T41` | Build-agent pairing token rotation, constant-time auth & lockout | `apps/build-agent` | P0 | `T19` | `K` |
 | [x] | `T42` | Build-agent `realpath` symlink jail & workspace disk-quota cleanup | `apps/build-agent` | P1 | `T19` | `K` |
-| [ ] | `T43` | Build-agent local HTTP host SPA fallback, MIME types & clean shutdown | `apps/build-agent` | P1 | `T19` | `K` |
+| [x] | `T43` | Build-agent local HTTP host SPA fallback, MIME types & clean shutdown | `apps/build-agent` | P1 | `T19` | `K` |
 | [ ] | `T44` | Build-agent job cancellation, log ring-buffer & stale-job recovery | `apps/build-agent` | P1 | `T19`, `T42` | `K2` |
 | [ ] | `T45` | Build-agent `/api/env` Android/JDK remediation contract & docs sync | `apps/build-agent`, root | P2 | `T41`, `T43` | `K2` |
 | [ ] | `T46` | Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean` | `scripts/` | P1 | `T20` | `L` |
@@ -1003,7 +1003,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T43 — Build-agent local HTTP host SPA fallback, MIME types & clean shutdown
+### [x] T43 — Build-agent local HTTP host SPA fallback, MIME types & clean shutdown — commit 80c6376, 10 focused / 303 unit pass
 - **Workspace**: `apps/build-agent`
 - **Priority**: P1 | **Depends On**: `T19` | **Parallel Group**: `K`
 - **Target Files**:
