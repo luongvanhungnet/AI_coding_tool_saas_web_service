@@ -43,7 +43,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T08` | Multi-currency minor-unit & rounding-policy hardening | `packages/core` | P1 | — | `B` | commit 198ff3c, 11 sales / 33 core+sales / 94 total |
 | [x] | `T09` | Idempotent SQLite migration runner in exported full-stack stores | `packages/generator` | P0 | — | `C` | commit 437f3e2, 5 generator / 95 total |
 | [x] | `T10` | Structured JSON logging, redaction & `/api/health/ready` in exports | `packages/generator` | P1 | `T09` | `C2` | commit bf006a0, 10 storeSecurity+generator / 97 total |
-| [ ] | `T11` | Cross-platform `backup.mjs` & `restore.mjs` with SHA-256 verification | `packages/generator` | P1 | `T09` | `C2` |
+| [x] | `T11` | Cross-platform `backup.mjs` & `restore.mjs` with SHA-256 verification | `packages/generator` | P1 | `T09` | `C2` | commit f86de4a, 6 generator / 98 total |
 | [ ] | `T12` | RAG BM25 retrieval, Vietnamese diacritic folding & citation verifier | `packages/generator` | P1 | — | `C` |
 | [ ] | `T13` | Order lifecycle state machine & atomic stock/quota reconciliation | `packages/generator` | P0 | `T09` | `C2` |
 | [ ] | `T14` | OpenAPI 3.1 contract emission & live route conformance tests | `packages/generator` | P2 | `T10`, `T13` | `C3` |
@@ -294,7 +294,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T11 — Cross-platform `backup.mjs` & `restore.mjs` with SHA-256 verification
+### [x] T11 — Cross-platform `backup.mjs` & `restore.mjs` with SHA-256 verification — commit f86de4a, 6 generator / 98 total pass
 - **Workspace**: `packages/generator`
 - **Priority**: P1 | **Depends On**: `T09` | **Parallel Group**: `C2`
 - **Target Files**:
