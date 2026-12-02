@@ -80,7 +80,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T45` | Build-agent `/api/env` Android/JDK remediation contract & docs sync | `apps/build-agent`, root | P2 | `T41`, `T43` | `K2` |
 | [x] | `T46` | Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean` | `scripts/` | P1 | `T20` | `L` |
 | [x] | `T47` | Legacy 2D Game Studio (`server.js`) automated health & starter tests | root, `tests/` | P1 | — | `L` |
-| [ ] | `T48` | Examples DSL regression suite (`compile-dsl --check` + `openapi.json`) | `packages/generator`, `examples/` | P1 | — | `L` |
+| [x] | `T48` | Examples DSL regression suite (`compile-dsl --check` + `openapi.json`) | `packages/generator`, `examples/` | P1 | — | `L` |
 | [ ] | `T49` | Docs & CLI flag consistency checker (`scripts/check-docs.mjs`) | `scripts/`, root | P2 | `T46` | `L2` |
 | [ ] | `T50` | Full release-readiness verification & `TEST_REPORT.md` / `CHANGELOG.md` sync | `scripts/`, root | P0 | `T20`, `T46`, `T48`, `T49` | `L2` |
 
@@ -1105,7 +1105,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T48 — Examples DSL regression suite (`compile-dsl --check` + `openapi.json`)
+### [x] T48 — Examples DSL regression suite (`compile-dsl --check` + `openapi.json`) — commit aa15d0a, 3 focused / 310 unit pass
 - **Workspace**: `packages/generator`, `examples/`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `L`
 - **Target Files**:
