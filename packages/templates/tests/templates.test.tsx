@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
@@ -11,15 +12,21 @@ import {
   parseCommandScript,
   ProjectSchema,
   TemplateRegistry,
+  type ComponentInstance,
+  type DataCollection,
   type Project,
+  type PropertyFieldType,
 } from '@templateforge/core';
 import {
+  AppRuntimeProvider,
   COMPLETE_PROJECT_TEMPLATES,
   createDefaultRegistry,
   createProjectFromCompleteTemplate,
+  defaultRegistry,
   FALLBACK_ICON,
   ICON_MAP,
   renderLucideIcon,
+  TemplateNodeRenderer,
 } from '../src/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -227,4 +234,330 @@ describe('packages/templates — centralized template library', () => {
     expect(renderToStaticMarkup(renderLucideIcon('', 18))).toContain('<svg');
     expect(renderToStaticMarkup(renderLucideIcon(undefined, 18))).toContain('<svg');
   });
+});
+
+const VALID_EDITOR_TYPES = new Set<PropertyFieldType>([
+  'string',
+  'textarea',
+  'number',
+  'boolean',
+  'color',
+  'select',
+  'icon',
+  'collection',
+  'field',
+  'page',
+  'action',
+  'json',
+]);
+
+function buildRenderFixtureCollections(): DataCollection[] {
+  return [
+    {
+      id: 'expenses',
+      name: 'Expenses',
+      fields: [
+        { name: 'id', label: 'ID', type: 'string' },
+        { name: 'title', label: 'Title', type: 'string', required: true },
+        { name: 'amount', label: 'Amount', type: 'number', required: true },
+        { name: 'category', label: 'Category', type: 'select', options: ['Food', 'Transport', 'Utilities'] },
+        { name: 'date', label: 'Date', type: 'date' },
+      ],
+      seedData: [
+        { id: 'exp_1', title: 'Team Lunch', amount: 48.5, category: 'Food', date: '2026-11-01' },
+        { id: 'exp_2', title: 'Metro Pass', amount: 32, category: 'Transport', date: '2026-11-02' },
+      ],
+    },
+    {
+      id: 'incomes',
+      name: 'Incomes',
+      fields: [
+        { name: 'id', label: 'ID', type: 'string' },
+        { name: 'title', label: 'Source', type: 'string', required: true },
+        { name: 'amount', label: 'Amount', type: 'number', required: true },
+        { name: 'category', label: 'Category', type: 'string' },
+        { name: 'date', label: 'Date', type: 'date' },
+      ],
+      seedData: [{ id: 'inc_1', title: 'Consulting Retainer', amount: 1200, category: 'Revenue', date: '2026-11-01' }],
+    },
+    {
+      id: 'products',
+      name: 'Products',
+      fields: [
+        { name: 'id', label: 'ID', type: 'string' },
+        { name: 'name', label: 'Name', type: 'string', required: true },
+        { name: 'sku', label: 'SKU', type: 'string' },
+        { name: 'category', label: 'Category', type: 'select', options: ['Gear', 'Apparel'] },
+        { name: 'price', label: 'Price', type: 'number', required: true },
+        { name: 'stock', label: 'Stock', type: 'number' },
+        { name: 'quantity', label: 'Quantity', type: 'number' },
+        { name: 'description', label: 'Description', type: 'string' },
+      ],
+      seedData: [
+        {
+          id: 'prod_1',
+          name: 'Mechanical Keyboard',
+          sku: 'KB-01',
+          category: 'Gear',
+          price: 129,
+          stock: 8,
+          quantity: 8,
+          description: 'Compact tactile wireless keyboard.',
+        },
+      ],
+    },
+    {
+      id: 'customers',
+      name: 'Customers',
+      fields: [
+        { name: 'id', label: 'ID', type: 'string' },
+        { name: 'name', label: 'Name', type: 'string', required: true },
+        { name: 'email', label: 'Email', type: 'string' },
+        { name: 'phone', label: 'Phone', type: 'string' },
+        { name: 'status', label: 'Status', type: 'string' },
+      ],
+      seedData: [{ id: 'cust_1', name: 'Alice Nguyen', email: 'alice@example.com', phone: '555-0100', status: 'Active' }],
+    },
+    {
+      id: 'tasks',
+      name: 'Tasks',
+      fields: [
+        { name: 'id', label: 'ID', type: 'string' },
+        { name: 'title', label: 'Title', type: 'string', required: true },
+        { name: 'completed', label: 'Completed', type: 'boolean' },
+        { name: 'priority', label: 'Priority', type: 'string' },
+      ],
+      seedData: [{ id: 'task_1', title: 'Ship parity audit', completed: false, priority: 'High' }],
+    },
+    {
+      id: 'categories',
+      name: 'Categories',
+      fields: [
+        { name: 'id', label: 'ID', type: 'string' },
+        { name: 'name', label: 'Name', type: 'string', required: true },
+      ],
+      seedData: [{ id: 'cat_1', name: 'Operations' }],
+    },
+    {
+      id: 'transactions',
+      name: 'Transactions',
+      fields: [
+        { name: 'id', label: 'ID', type: 'string' },
+        { name: 'title', label: 'Title', type: 'string', required: true },
+        { name: 'amount', label: 'Amount', type: 'number', required: true },
+        { name: 'type', label: 'Type', type: 'string' },
+        { name: 'category', label: 'Category', type: 'string' },
+        { name: 'date', label: 'Date', type: 'date' },
+      ],
+      seedData: [{ id: 'tx_1', title: 'Invoice #104', amount: 450, type: 'income', category: 'Sales', date: '2026-11-01' }],
+    },
+    {
+      id: 'orders',
+      name: 'Orders',
+      fields: [
+        { name: 'id', label: 'ID', type: 'string' },
+        { name: 'orderNumber', label: 'Order #', type: 'string' },
+        { name: 'customerName', label: 'Customer', type: 'string' },
+        { name: 'itemsSummary', label: 'Items', type: 'string' },
+        { name: 'shippingAddress', label: 'Address', type: 'string' },
+        { name: 'total', label: 'Total', type: 'number' },
+        { name: 'status', label: 'Status', type: 'string' },
+        { name: 'createdAt', label: 'Created', type: 'date' },
+      ],
+      seedData: [
+        {
+          id: 'ord_1',
+          orderNumber: 'ORD-1001',
+          customerName: 'Alice Nguyen',
+          itemsSummary: '1x Mechanical Keyboard',
+          shippingAddress: '100 Main St',
+          total: 129,
+          status: 'Paid',
+          createdAt: '2026-11-01',
+        },
+      ],
+    },
+    {
+      id: 'coupons',
+      name: 'Coupons',
+      fields: [
+        { name: 'id', label: 'ID', type: 'string' },
+        { name: 'code', label: 'Code', type: 'string' },
+        { name: 'type', label: 'Type', type: 'string' },
+        { name: 'value', label: 'Value', type: 'number' },
+        { name: 'minOrder', label: 'Min Order', type: 'number' },
+        { name: 'active', label: 'Active', type: 'boolean' },
+      ],
+      seedData: [{ id: 'cpn_1', code: 'SAVE10', type: 'percent', value: 10, minOrder: 0, active: true }],
+    },
+    {
+      id: 'reviews',
+      name: 'Reviews',
+      fields: [
+        { name: 'id', label: 'ID', type: 'string' },
+        { name: 'productId', label: 'Product ID', type: 'string' },
+        { name: 'author', label: 'Author', type: 'string' },
+        { name: 'rating', label: 'Rating', type: 'number' },
+        { name: 'comment', label: 'Comment', type: 'string' },
+        { name: 'createdAt', label: 'Date', type: 'date' },
+      ],
+      seedData: [
+        {
+          id: 'rev_1',
+          productId: 'prod_1',
+          author: 'Alice',
+          rating: 5,
+          comment: 'Great build quality!',
+          createdAt: '2026-11-01',
+        },
+      ],
+    },
+  ];
+}
+
+function buildRenderFixtureProject(templateId: string, props: Record<string, unknown>, isContainer: boolean): Project {
+  const base = createEmptyProject({ id: `smoke-${templateId.replace(/[^a-z0-9]/gi, '-')}`, name: 'Template Smoke App' });
+  const compId = 'target_comp';
+  const childId = 'child_text';
+  const targetInstance: ComponentInstance = {
+    id: compId,
+    templateId,
+    templateVersion: '1.0.0',
+    parentId: null,
+    childIds: isContainer ? [childId] : [],
+    props,
+    style: {},
+    events: [],
+  };
+  const components: Record<string, ComponentInstance> = { [compId]: targetInstance };
+  if (isContainer) {
+    components[childId] = {
+      id: childId,
+      templateId: 'ui.text',
+      templateVersion: '1.0.0',
+      parentId: compId,
+      childIds: [],
+      props: { content: 'Container child content', variableKey: '', muted: false },
+      style: {},
+      events: [],
+    };
+  }
+
+  return ProjectSchema.parse({
+    ...base,
+    collections: buildRenderFixtureCollections(),
+    pages: [
+      {
+        id: 'page_1',
+        name: 'Dashboard',
+        slug: 'dashboard',
+        icon: 'LayoutDashboard',
+        rootComponentIds: [compId],
+        components,
+      },
+      {
+        id: 'page_2',
+        name: 'Storefront',
+        slug: 'storefront',
+        icon: 'Store',
+        rootComponentIds: [],
+        components: {},
+      },
+      {
+        id: 'page_3',
+        name: 'Product Details',
+        slug: 'product-details',
+        icon: 'Package',
+        rootComponentIds: [],
+        components: {},
+      },
+      {
+        id: 'page_4',
+        name: 'Cart & Checkout',
+        slug: 'cart-checkout',
+        icon: 'ShoppingCart',
+        rootComponentIds: [],
+        components: {},
+      },
+    ],
+  });
+}
+
+const NON_COMPLETE_PROJECT_MANIFESTS = defaultRegistry
+  .listManifests()
+  .filter((manifest) => manifest.category !== 'CompleteProject');
+
+describe('packages/templates — 100-template render & propsSchema smoke suite', () => {
+  it('covers all non-CompleteProject templates while keeping total template count >= 100', () => {
+    expect(defaultRegistry.listManifests().length).toBeGreaterThanOrEqual(100);
+    expect(NON_COMPLETE_PROJECT_MANIFESTS.length).toBe(85);
+  });
+
+  it.each(NON_COMPLETE_PROJECT_MANIFESTS.map((m) => [m.id, m.category, m] as const))(
+    'validates propsSchema and renders %s (%s) inside AppRuntimeProvider without error',
+    (templateId, _category, manifest) => {
+      // 1. Validate every property schema has a valid editor type, non-empty label, and valid default
+      for (const [propKey, schema] of Object.entries(manifest.properties)) {
+        expect(
+          VALID_EDITOR_TYPES.has(schema.type),
+          `${templateId}.${propKey} has invalid editor type "${String(schema.type)}"`,
+        ).toBe(true);
+        expect(
+          typeof schema.label === 'string' && schema.label.trim().length > 0,
+          `${templateId}.${propKey} is missing a label`,
+        ).toBe(true);
+        expect(
+          schema.default !== undefined,
+          `${templateId}.${propKey} is missing a default value`,
+        ).toBe(true);
+
+        if (schema.type === 'select') {
+          expect(
+            Array.isArray(schema.options) && schema.options.length > 0,
+            `${templateId}.${propKey} select prop must declare non-empty options`,
+          ).toBe(true);
+          expect(
+            schema.options,
+            `${templateId}.${propKey} default "${String(schema.default)}" must be in options`,
+          ).toContain(schema.default);
+        } else if (schema.type === 'number') {
+          expect(typeof schema.default, `${templateId}.${propKey} default must be a number`).toBe('number');
+          expect(Number.isFinite(schema.default as number)).toBe(true);
+        } else if (schema.type === 'boolean') {
+          expect(typeof schema.default, `${templateId}.${propKey} default must be a boolean`).toBe('boolean');
+        } else if (schema.type !== 'json' && schema.type !== 'action') {
+          expect(typeof schema.default, `${templateId}.${propKey} default must be a string`).toBe('string');
+        }
+      }
+
+      const defaults = defaultRegistry.getDefaultProps(templateId);
+      const validation = defaultRegistry.validateProps(templateId, defaults);
+      expect(validation.valid, `${templateId} default props failed validation: ${validation.errors.join('; ')}`).toBe(
+        true,
+      );
+
+      // 2. Render template inside AppRuntimeProvider via renderToStaticMarkup
+      const project = buildRenderFixtureProject(templateId, defaults, Boolean(manifest.isContainer));
+      const markup = renderToStaticMarkup(
+        React.createElement(
+          AppRuntimeProvider,
+          {
+            project,
+            namespace: `smoke-${templateId}`,
+            storage: new MemoryStorageAdapter(),
+            // layout.modal intentionally returns null when closed at runtime, and renders its dialog frame in design mode
+            isDesignMode: templateId === 'layout.modal',
+          },
+          React.createElement(TemplateNodeRenderer, {
+            page: project.pages[0],
+            componentId: 'target_comp',
+            registry: defaultRegistry,
+          }),
+        ),
+      );
+
+      expect(markup.trim().length, `${templateId} rendered empty markup`).toBeGreaterThan(0);
+      expect(markup).not.toContain('Unknown template:');
+    },
+  );
 });

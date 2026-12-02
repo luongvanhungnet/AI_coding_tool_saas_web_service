@@ -7,8 +7,10 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
-import { applyCommands } from '@templateforge/core';
+import { applyCommands, createEmptyProject, ProjectSchema, type ComponentInstance, type Project } from '@templateforge/core';
 import { createProjectFromCompleteTemplate, defaultRegistry } from '@templateforge/templates';
+import { COMPONENT_SNIPPETS } from '../src/emitters/coreEmitters.js';
+import { DOMAIN_SNIPPETS, getActionSnippet } from '../src/emitters/domainEmitters.js';
 import {
   exportCommandTxt,
   exportProjectJson,
@@ -966,6 +968,219 @@ INSERT INTO non_existent_table_xyz (id) VALUES (1);
       await new Promise((r) => setTimeout(r, 150));
       fs.rmSync(tempAppDir, { recursive: true, force: true });
       fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  }, 30000);
+});
+
+const FALLBACK_STUB_SIGNATURE = '({ node }) => <div className="border rounded p-3 text-xs">{String(node.templateId)}</div>';
+
+const STUDIO_ONLY_PROPS: Record<string, Set<string>> = {
+  'layout.modal': new Set(['alwaysShowInDesign']),
+  'ui.empty_state': new Set(['icon']),
+  'business.summary_card': new Set(['icon']),
+};
+
+function extractPropKeys(source: string, prefix: 'node.props.' | 'instance.props.'): string[] {
+  const escaped = prefix.replace(/\./g, '\\.');
+  const re = new RegExp(`${escaped}([A-Za-z_][A-Za-z0-9_]*)`, 'g');
+  const keys = new Set<string>();
+  for (const match of source.matchAll(re)) {
+    keys.add(match[1]);
+  }
+  return Array.from(keys).sort();
+}
+
+function buildAllTemplatesProject(templateIds: string[], name = 'All Templates Parity App'): Project {
+  const base = createEmptyProject({ id: 'parity-all-templates', name });
+  const components: Record<string, ComponentInstance> = {};
+  const rootComponentIds: string[] = [];
+
+  templateIds.forEach((templateId, idx) => {
+    const compId = `comp_${idx}_${templateId.replace(/[^a-z0-9]/gi, '_')}`;
+    rootComponentIds.push(compId);
+    components[compId] = {
+      id: compId,
+      templateId,
+      templateVersion: '1.0.0',
+      parentId: null,
+      childIds: [],
+      props: defaultRegistry.getDefaultProps(templateId),
+      style: {},
+      events: [],
+    };
+  });
+
+  const storeSample = createProjectFromCompleteTemplate('project.clothing_store', 'Store Seed');
+  const expenseSample = createProjectFromCompleteTemplate('project.expense_manager', 'Expense Seed');
+  const mergedCollections = new Map(storeSample.collections.map((c) => [c.id, c]));
+  for (const col of expenseSample.collections) {
+    if (!mergedCollections.has(col.id)) mergedCollections.set(col.id, col);
+  }
+
+  return ProjectSchema.parse({
+    ...base,
+    collections: Array.from(mergedCollections.values()),
+    pages: [
+      {
+        id: 'page_1',
+        name: 'Dashboard',
+        slug: 'dashboard',
+        icon: 'LayoutDashboard',
+        rootComponentIds,
+        components,
+      },
+      {
+        id: 'page_2',
+        name: 'Storefront',
+        slug: 'storefront',
+        icon: 'Store',
+        rootComponentIds: [],
+        components: {},
+      },
+    ],
+  });
+}
+
+describe('packages/generator — Studio-vs-Generator 100-template parity audit', () => {
+  const nonCompleteTemplates = defaultRegistry
+    .listAll()
+    .filter((def) => def.manifest.category !== 'CompleteProject');
+
+  it('has explicit generator emitters for every registered non-CompleteProject template and zero orphan emitters', () => {
+    expect(defaultRegistry.listManifests().length).toBeGreaterThanOrEqual(100);
+    expect(nonCompleteTemplates.length).toBe(85);
+
+    const registeredNonCompleteIds = new Set(nonCompleteTemplates.map((d) => d.manifest.id));
+    const missingEmitters: string[] = [];
+
+    for (const def of nonCompleteTemplates) {
+      const id = def.manifest.id;
+      const snippet =
+        COMPONENT_SNIPPETS[id] ??
+        DOMAIN_SNIPPETS[id] ??
+        (id.startsWith('action.') ? getActionSnippet(id) : undefined);
+      if (!snippet) {
+        missingEmitters.push(id);
+      }
+    }
+    expect(missingEmitters, `Templates missing generator emitters: ${missingEmitters.join(', ')}`).toEqual([]);
+
+    const orphanEmitters = [
+      ...Object.keys(COMPONENT_SNIPPETS),
+      ...Object.keys(DOMAIN_SNIPPETS),
+    ].filter((id) => !registeredNonCompleteIds.has(id));
+    expect(orphanEmitters, `Orphan generator emitters not in defaultRegistry: ${orphanEmitters.join(', ')}`).toEqual([]);
+  });
+
+  it('maintains prop name parity between Studio template manifests/renders and Generator emitters', () => {
+    const unknownEmitterProps: string[] = [];
+    const missingEmitterProps: string[] = [];
+
+    for (const def of nonCompleteTemplates) {
+      const id = def.manifest.id;
+      if (id.startsWith('action.')) continue; // Action emitters forward entire node.props to executeActionStep
+
+      const snippet = COMPONENT_SNIPPETS[id] ?? DOMAIN_SNIPPETS[id];
+      expect(snippet, `Missing emitter snippet for ${id}`).toBeTruthy();
+
+      const manifestProps = new Set(Object.keys(def.manifest.properties));
+      const emitterPropKeys = extractPropKeys(snippet!, 'node.props.');
+      for (const propKey of emitterPropKeys) {
+        if (!manifestProps.has(propKey)) {
+          unknownEmitterProps.push(`${id}.${propKey}`);
+        }
+      }
+
+      const studioOnly = STUDIO_ONLY_PROPS[id] ?? new Set<string>();
+      const studioRenderPropKeys = extractPropKeys(def.render.toString(), 'instance.props.');
+      const emitterPropSet = new Set(emitterPropKeys);
+      for (const propKey of studioRenderPropKeys) {
+        if (studioOnly.has(propKey)) continue;
+        if (!emitterPropSet.has(propKey)) {
+          missingEmitterProps.push(`${id}.${propKey}`);
+        }
+      }
+    }
+
+    expect(
+      unknownEmitterProps,
+      `Emitter snippets reference props not declared in manifest: ${unknownEmitterProps.join(', ')}`,
+    ).toEqual([]);
+    expect(
+      missingEmitterProps,
+      `Studio props dropped by Generator emitters: ${missingEmitterProps.join(', ')}`,
+    ).toEqual([]);
+  });
+
+  it('resolves every template category cleanly in generateAppFiles() without fallback stubs', () => {
+    const categories = Array.from(new Set(nonCompleteTemplates.map((d) => d.manifest.category)));
+    expect(categories.sort()).toEqual([
+      'Action',
+      'Auth',
+      'Business',
+      'Data',
+      'Device',
+      'Ecommerce',
+      'Layout',
+      'UI',
+      'Visualization',
+    ]);
+
+    for (const category of categories) {
+      const ids = nonCompleteTemplates
+        .filter((d) => d.manifest.category === category)
+        .map((d) => d.manifest.id)
+        .sort();
+      const project = buildAllTemplatesProject(ids, `Parity ${category} App`);
+      const generated = generateAppFiles(project);
+
+      expect(generated.usedTemplates).toEqual(ids);
+      const usedTemplatesSource = generated.files['src/components/UsedTemplates.tsx'];
+      expect(usedTemplatesSource).toBeTruthy();
+      expect(usedTemplatesSource, `Fallback stub emitted for category ${category}`).not.toContain(
+        FALLBACK_STUB_SIGNATURE,
+      );
+      for (const id of ids) {
+        expect(usedTemplatesSource).toContain(JSON.stringify(id));
+      }
+    }
+  });
+
+  it('generates and compiles all 85 non-CompleteProject templates together with tsc --noEmit and vite build', () => {
+    const allIds = nonCompleteTemplates.map((d) => d.manifest.id).sort();
+    const project = buildAllTemplatesProject(allIds, 'All 85 Templates Parity Build');
+    const generated = generateAppFiles(project);
+
+    expect(generated.usedTemplates).toEqual(allIds);
+    expect(generated.files['src/components/UsedTemplates.tsx']).not.toContain(FALLBACK_STUB_SIGNATURE);
+
+    const tempAppDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-gen-parity85-'));
+    try {
+      for (const [rel, content] of Object.entries(generated.files)) {
+        const dest = path.join(tempAppDir, rel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, content, 'utf8');
+      }
+      const rootNodeModules = path.resolve(process.cwd(), 'node_modules');
+      fs.symlinkSync(rootNodeModules, path.join(tempAppDir, 'node_modules'), 'junction');
+
+      try {
+        execSync('npx tsc --noEmit', { cwd: tempAppDir, stdio: 'pipe' });
+      } catch (err: any) {
+        throw new Error(`tsc failed for all-85 templates:\n${err.stdout?.toString() || ''}\n${err.stderr?.toString() || ''}`);
+      }
+      try {
+        execSync('npx vite build', { cwd: tempAppDir, stdio: 'pipe' });
+      } catch (err: any) {
+        throw new Error(`vite build failed for all-85 templates:\n${err.stdout?.toString() || ''}\n${err.stderr?.toString() || ''}`);
+      }
+
+      expect(fs.existsSync(path.join(tempAppDir, 'dist', 'index.html'))).toBe(true);
+      const distAssets = fs.readdirSync(path.join(tempAppDir, 'dist', 'assets'));
+      expect(distAssets.some((f) => f.endsWith('.js'))).toBe(true);
+      expect(distAssets.some((f) => f.endsWith('.css'))).toBe(true);
+    } finally {
+      fs.rmSync(tempAppDir, { recursive: true, force: true });
     }
   }, 30000);
 });
