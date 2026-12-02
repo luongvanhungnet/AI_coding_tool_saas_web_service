@@ -59,7 +59,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T24` | Template lockfile integrity verifier (`verifyTemplateLock`) | `packages/core` | P1 | `T05` | `G2` | commit 665cd8d, 41 core / 232 total |
 | [x] | `T25` | Commerce coupon redemption caps, min-subtotal & CSV export hardening | `packages/core` | P1 | `T08` | `G2` | commit 83d492e, 15 sales / 56 core+sales / 236 total |
 | [x] | `T26` | AES-256-GCM key rotation & tamper/wrong-key error handling | `apps/server` | P1 | `T01` | `H` | commit 66ba46d, 19 server / 241 total |
-| [ ] | `T27` | Relevant-template retriever determinism, alias boost & budget cap | `packages/core` | P1 | `T02` | `H` |
+| [x] | `T27` | Relevant-template retriever determinism, alias boost & budget cap | `packages/core` | P1 | `T02` | `H` | commit 9e57af7, 45 core / 245 total |
 | [ ] | `T28` | Project audit oscillation & no-op repair loop detection | `apps/server`, `packages/core` | P1 | `T04` | `H2` |
 | [ ] | `T29` | Server demo catalog idempotency & `seed-demo-catalog --verify` | `apps/server`, `packages/core`, `scripts/` | P1 | — | `H` |
 | [ ] | `T30` | Server body size limits, CORS allowlist & AI history pagination bounds | `apps/server` | P0 | `T26` | `H2` |
@@ -679,7 +679,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T27 — Relevant-template retriever determinism, alias boost & budget cap
+### [x] T27 — Relevant-template retriever determinism, alias boost & budget cap — commit 9e57af7, 45 core / 245 total pass
 - **Workspace**: `packages/core`
 - **Priority**: P1 | **Depends On**: `T02` | **Parallel Group**: `H`
 - **Target Files**:
