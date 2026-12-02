@@ -1,4 +1,5 @@
 import { execSync, spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -601,6 +602,340 @@ INSERT INTO non_existent_table_xyz (id) VALUES (1);
       }
       await new Promise((r) => setTimeout(r, 150));
       fs.rmSync(tempAppDir, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it('backs up a live WAL SQLite store via scripts/backup.mjs with SHA-256, restores orders via scripts/restore.mjs, creates .pre-restore.bak, and fails closed on checksum mismatch or path traversal', async () => {
+    const project = createProjectFromCompleteTemplate('project.clothing_store', 'Backup Verified Store');
+    const files = generateFullStackBundle(project);
+
+    expect(files['scripts/backup.mjs']).toBeTruthy();
+    expect(files['scripts/backup.mjs']).toContain('VACUUM INTO');
+    expect(files['scripts/restore.mjs']).toBeTruthy();
+    expect(files['backup.bat']).toContain('app-data-backup.sqlite');
+
+    const generatedPkg = JSON.parse(files['package.json']);
+    expect(generatedPkg.scripts.backup).toBe('node scripts/backup.mjs');
+    expect(generatedPkg.scripts.restore).toBe('node scripts/restore.mjs');
+
+    const tempAppDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-gen-backup-'));
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-gen-outside-'));
+    let serverProc: ReturnType<typeof spawn> | null = null;
+    try {
+      for (const [rel, content] of Object.entries(files)) {
+        const dest = path.join(tempAppDir, rel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, content, 'utf8');
+      }
+      const distDir = path.join(tempAppDir, 'dist');
+      fs.mkdirSync(distDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(distDir, 'index.html'),
+        '<!doctype html><html><body><div id="root">Backup Store</div></body></html>',
+        'utf8',
+      );
+      const rootNodeModules = path.resolve(process.cwd(), 'node_modules');
+      fs.symlinkSync(rootNodeModules, path.join(tempAppDir, 'node_modules'), 'junction');
+
+      const getFreePort = () =>
+        new Promise<number>((resolve, reject) => {
+          const srv = net.createServer();
+          srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address();
+            const p = typeof addr === 'object' && addr ? addr.port : 0;
+            srv.close(() => resolve(p));
+          });
+          srv.on('error', reject);
+        });
+
+      const bootServer = async (port: number) => {
+        const proc = spawn(process.execPath, ['server/index.mjs'], {
+          cwd: tempAppDir,
+          env: { ...process.env, PORT: String(port), HOST: '127.0.0.1' },
+          stdio: 'pipe',
+        });
+        const baseUrl = `http://127.0.0.1:${port}`;
+        let ready = false;
+        for (let attempt = 0; attempt < 50; attempt += 1) {
+          if (proc.exitCode !== null) break;
+          try {
+            const r = await fetch(`${baseUrl}/api/health/ready`);
+            if (r.ok) {
+              ready = true;
+              break;
+            }
+          } catch {
+            // wait
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return { proc, baseUrl, ready };
+      };
+
+      const stopServer = async (proc: ReturnType<typeof spawn> | null) => {
+        if (!proc) return;
+        if (proc.exitCode === null) {
+          proc.kill();
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 4000);
+            proc.once('exit', () => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+        }
+      };
+
+      // 1. Boot live store server and create orders
+      const port1 = await getFreePort();
+      const booted1 = await bootServer(port1);
+      serverProc = booted1.proc;
+      expect(booted1.ready).toBe(true);
+
+      const loginRes = await fetch(`${booted1.baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@store.com', password: 'Admin1234!' }),
+      });
+      const loginData = (await loginRes.json()) as { ok: boolean; token: string };
+      expect(loginData.ok).toBe(true);
+
+      const order1Res = await fetch(`${booted1.baseUrl}/api/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Backup Buyer One',
+          customerEmail: 'buyer1@example.com',
+          shippingAddress: '101 Backup Ave',
+          paymentMethod: 'Credit Card',
+          items: [{ productId: 'cl_1', quantity: 2 }],
+        }),
+      });
+      const order1Data = (await order1Res.json()) as { ok: boolean; order: { id: string; total: number } };
+      expect(order1Data.ok).toBe(true);
+
+      const order2Res = await fetch(`${booted1.baseUrl}/api/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Backup Buyer Two',
+          customerEmail: 'buyer2@example.com',
+          shippingAddress: '202 Snapshot Blvd',
+          paymentMethod: 'Credit Card',
+          items: [{ productId: 'cl_1', quantity: 1 }],
+        }),
+      });
+      const order2Data = (await order2Res.json()) as { ok: boolean; order: { id: string; total: number } };
+      expect(order2Data.ok).toBe(true);
+
+      const shipRes = await fetch(`${booted1.baseUrl}/api/admin/orders/${order1Data.order.id}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginData.token}` },
+        body: JSON.stringify({ status: 'Shipped' }),
+      });
+      expect(shipRes.ok).toBe(true);
+
+      // Stock after 2 + 1 = 3 units ordered from initial 12 -> 9
+      const preBackupProd = (await (await fetch(`${booted1.baseUrl}/api/products/cl_1`)).json()) as {
+        product: { stock: number };
+      };
+      expect(preBackupProd.product.stock).toBe(9);
+
+      // 2. Run scripts/backup.mjs WHILE the server is actively running (WAL mode live DB)
+      // Verify backup.mjs rejects path traversal in --out
+      const badBackupOut = spawnSync(process.execPath, ['scripts/backup.mjs', '--out', '../escape-backups'], {
+        cwd: tempAppDir,
+        encoding: 'utf8',
+        timeout: 15000,
+      });
+      expect(badBackupOut.status).not.toBe(0);
+
+      // Default invocation (matches npm run backup -> writes to backups/store-<timestamp>.sqlite + .sha256)
+      const backupRun = spawnSync(process.execPath, ['scripts/backup.mjs'], {
+        cwd: tempAppDir,
+        encoding: 'utf8',
+        timeout: 15000,
+      });
+      expect(backupRun.status, `backup.mjs failed:\n${backupRun.stderr}`).toBe(0);
+
+      const backupsDir = path.join(tempAppDir, 'backups');
+      const backupEntries = fs.readdirSync(backupsDir);
+      const sqliteFile = backupEntries.find((f) => /^store-.+\.sqlite$/.test(f));
+      expect(sqliteFile).toBeTruthy();
+      const checksumFile = `${sqliteFile}.sha256`;
+      expect(backupEntries).toContain(checksumFile);
+
+      const backupFullPath = path.join(backupsDir, sqliteFile!);
+      const checksumFullPath = path.join(backupsDir, checksumFile);
+      const expectedSha = crypto.createHash('sha256').update(fs.readFileSync(backupFullPath)).digest('hex');
+      const checksumContent = fs.readFileSync(checksumFullPath, 'utf8').trim();
+      expect(checksumContent.toLowerCase()).toContain(expectedSha);
+
+      // 3. Verify live server is neither locked nor corrupted after live backup: create a post-backup order
+      const readyAfterBackup = await fetch(`${booted1.baseUrl}/api/health/ready`);
+      expect(readyAfterBackup.status).toBe(200);
+
+      const postBackupOrderRes = await fetch(`${booted1.baseUrl}/api/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Post Backup Buyer',
+          customerEmail: 'after@example.com',
+          shippingAddress: '303 Ephemeral St',
+          paymentMethod: 'Credit Card',
+          items: [{ productId: 'cl_1', quantity: 1 }],
+        }),
+      });
+      const postBackupOrderData = (await postBackupOrderRes.json()) as { ok: boolean; order: { id: string } };
+      expect(postBackupOrderData.ok).toBe(true);
+
+      await stopServer(serverProc);
+      serverProc = null;
+
+      // 4. Mutate/delete data directly in live DB (delete all orders)
+      const liveDbPath = path.join(tempAppDir, 'server', 'app-data.sqlite');
+      let db = new DatabaseSync(liveDbPath);
+      db.prepare("DELETE FROM records WHERE collection_id = 'orders'").run();
+      const wipedOrders = db.prepare("SELECT COUNT(*) AS c FROM records WHERE collection_id = 'orders'").get() as {
+        c: number;
+      };
+      db.close();
+      expect(wipedOrders.c).toBe(0);
+
+      // 5. Verify restore.mjs fails closed on path traversal (.. segments, outside path, and symlink escape)
+      const outsideSqlite = path.join(outsideDir, 'store-outside.sqlite');
+      fs.copyFileSync(backupFullPath, outsideSqlite);
+      fs.writeFileSync(`${outsideSqlite}.sha256`, `${expectedSha}  store-outside.sqlite\n`, 'utf8');
+
+      const traversalRel = spawnSync(
+        process.execPath,
+        ['scripts/restore.mjs', '--from', '../outside.sqlite'],
+        { cwd: tempAppDir, encoding: 'utf8', timeout: 15000 },
+      );
+      expect(traversalRel.status).not.toBe(0);
+
+      const traversalAbs = spawnSync(
+        process.execPath,
+        ['scripts/restore.mjs', '--from', outsideSqlite],
+        { cwd: tempAppDir, encoding: 'utf8', timeout: 15000 },
+      );
+      expect(traversalAbs.status).not.toBe(0);
+
+      const symlinkBackup = path.join(backupsDir, 'store-symlink.sqlite');
+      fs.symlinkSync(outsideSqlite, symlinkBackup);
+      fs.writeFileSync(`${symlinkBackup}.sha256`, `${expectedSha}  store-symlink.sqlite\n`, 'utf8');
+      const traversalSymlink = spawnSync(
+        process.execPath,
+        ['scripts/restore.mjs', '--from', 'backups/store-symlink.sqlite'],
+        { cwd: tempAppDir, encoding: 'utf8', timeout: 15000 },
+      );
+      expect(traversalSymlink.status).not.toBe(0);
+
+      // 6. Verify restore.mjs fails closed on corrupted backup bytes and tampered checksum
+      const tamperedBackup = path.join(backupsDir, 'store-tampered.sqlite');
+      fs.copyFileSync(backupFullPath, tamperedBackup);
+      fs.writeFileSync(`${tamperedBackup}.sha256`, `${expectedSha}  store-tampered.sqlite\n`, 'utf8');
+      const rawBytes = fs.readFileSync(tamperedBackup);
+      rawBytes[rawBytes.length - 1] ^= 0xff;
+      fs.writeFileSync(tamperedBackup, rawBytes);
+
+      const corruptedRestore = spawnSync(
+        process.execPath,
+        ['scripts/restore.mjs', '--from', 'backups/store-tampered.sqlite'],
+        { cwd: tempAppDir, encoding: 'utf8', timeout: 15000 },
+      );
+      expect(corruptedRestore.status).not.toBe(0);
+      expect(corruptedRestore.stderr).toMatch(/checksum/i);
+
+      const badHashBackup = path.join(backupsDir, 'store-badhash.sqlite');
+      fs.copyFileSync(backupFullPath, badHashBackup);
+      fs.writeFileSync(`${badHashBackup}.sha256`, `${'0'.repeat(64)}  store-badhash.sqlite\n`, 'utf8');
+      const badHashRestore = spawnSync(
+        process.execPath,
+        ['scripts/restore.mjs', '--from', 'backups/store-badhash.sqlite'],
+        { cwd: tempAppDir, encoding: 'utf8', timeout: 15000 },
+      );
+      expect(badHashRestore.status).not.toBe(0);
+      expect(badHashRestore.stderr).toMatch(/checksum/i);
+
+      const noHashBackup = path.join(backupsDir, 'store-nohash.sqlite');
+      fs.copyFileSync(backupFullPath, noHashBackup);
+      const noHashRestore = spawnSync(
+        process.execPath,
+        ['scripts/restore.mjs', '--from', 'backups/store-nohash.sqlite'],
+        { cwd: tempAppDir, encoding: 'utf8', timeout: 15000 },
+      );
+      expect(noHashRestore.status).not.toBe(0);
+      expect(noHashRestore.stderr).toMatch(/checksum/i);
+
+      // Live DB must still be untouched (0 orders) after all rejected restore attempts
+      db = new DatabaseSync(liveDbPath);
+      const stillWiped = db.prepare("SELECT COUNT(*) AS c FROM records WHERE collection_id = 'orders'").get() as {
+        c: number;
+      };
+      db.close();
+      expect(stillWiped.c).toBe(0);
+
+      // 7. Run valid restore via scripts/restore.mjs --from backups/<file>
+      const validRestore = spawnSync(
+        process.execPath,
+        ['scripts/restore.mjs', '--from', path.join('backups', sqliteFile!)],
+        { cwd: tempAppDir, encoding: 'utf8', timeout: 15000 },
+      );
+      expect(validRestore.status, `restore.mjs failed:\n${validRestore.stderr}`).toBe(0);
+
+      // Previous DB must be backed up to .pre-restore.bak
+      const preRestoreBakPath = `${liveDbPath}.pre-restore.bak`;
+      expect(fs.existsSync(preRestoreBakPath)).toBe(true);
+      const preRestoreDb = new DatabaseSync(preRestoreBakPath, { readOnly: true });
+      const preRestoreOrders = preRestoreDb
+        .prepare("SELECT COUNT(*) AS c FROM records WHERE collection_id = 'orders'")
+        .get() as { c: number };
+      preRestoreDb.close();
+      expect(preRestoreOrders.c).toBe(0);
+
+      // 8. Reboot server and confirm original orders and stock are restored, post-backup order is absent
+      const port2 = await getFreePort();
+      const booted2 = await bootServer(port2);
+      serverProc = booted2.proc;
+      expect(booted2.ready).toBe(true);
+
+      const loginRes2 = await fetch(`${booted2.baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@store.com', password: 'Admin1234!' }),
+      });
+      const loginData2 = (await loginRes2.json()) as { ok: boolean; token: string };
+      expect(loginData2.ok).toBe(true);
+
+      const ordersAfterRes = await fetch(`${booted2.baseUrl}/api/admin/orders`, {
+        headers: { Authorization: `Bearer ${loginData2.token}` },
+      });
+      const ordersAfterData = (await ordersAfterRes.json()) as {
+        orders: Array<{ id: string; status: string; total: number }>;
+      };
+      const restoredOrder1 = ordersAfterData.orders.find((o) => o.id === order1Data.order.id);
+      const restoredOrder2 = ordersAfterData.orders.find((o) => o.id === order2Data.order.id);
+      const ephemeralOrder = ordersAfterData.orders.find((o) => o.id === postBackupOrderData.order.id);
+
+      expect(restoredOrder1).toBeTruthy();
+      expect(restoredOrder1?.status).toBe('Shipped');
+      expect(restoredOrder1?.total).toBe(order1Data.order.total);
+      expect(restoredOrder2).toBeTruthy();
+      expect(restoredOrder2?.total).toBe(order2Data.order.total);
+      expect(ephemeralOrder).toBeUndefined();
+
+      const restoredProd = (await (await fetch(`${booted2.baseUrl}/api/products/cl_1`)).json()) as {
+        product: { stock: number };
+      };
+      expect(restoredProd.product.stock).toBe(9);
+    } finally {
+      if (serverProc && serverProc.exitCode === null) {
+        serverProc.kill();
+      }
+      await new Promise((r) => setTimeout(r, 150));
+      fs.rmSync(tempAppDir, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
     }
   }, 30000);
 });

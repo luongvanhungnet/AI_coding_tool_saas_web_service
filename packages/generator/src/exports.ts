@@ -168,6 +168,495 @@ export function runMigrations({ db, migrationsDir, now = () => new Date().toISOS
 `;
 }
 
+function buildBackupScript(): string {
+  return `import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_APP_ROOT = path.resolve(__dirname, '..');
+
+function canonicalizePath(targetPath) {
+  const pending = [];
+  let current = path.resolve(targetPath);
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    pending.unshift(path.basename(current));
+    current = parent;
+  }
+  const base = fs.existsSync(current) ? fs.realpathSync(current) : current;
+  return pending.length > 0 ? path.join(base, ...pending) : base;
+}
+
+export function resolveSafePath(appRoot, rawInput, label, { allowRoot = false } = {}) {
+  if (typeof rawInput !== 'string' || !rawInput.trim()) {
+    throw new Error(\`Invalid \${label}: path must be a non-empty string.\`);
+  }
+  if (rawInput.includes('\\0')) {
+    throw new Error(\`Invalid \${label}: null byte detected in path.\`);
+  }
+  const segments = rawInput.split(/[\\\\/]+/);
+  if (segments.includes('..')) {
+    throw new Error(\`Refusing path traversal in \${label}: "\${rawInput}"\`);
+  }
+
+  const rootReal = fs.realpathSync(path.resolve(appRoot));
+  const candidate = path.isAbsolute(rawInput)
+    ? path.resolve(rawInput)
+    : path.resolve(rootReal, rawInput);
+  const canonical = canonicalizePath(candidate);
+  const rel = path.relative(rootReal, canonical);
+  if ((!allowRoot && rel === '') || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(\`Refusing path outside application root in \${label}: "\${rawInput}"\`);
+  }
+  return canonical;
+}
+
+export function computeFileSha256(filePath) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(65536);
+    while (true) {
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead <= 0) break;
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+function parseCliArgs(argv) {
+  const opts = {
+    outDir: 'backups',
+    dbPath: path.join('server', 'app-data.sqlite'),
+    json: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--json') {
+      opts.json = true;
+    } else if (arg === '--out' || arg === '--out-dir' || arg === '--outDir') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) throw new Error(\`Missing value for \${arg}\`);
+      opts.outDir = next;
+      i += 1;
+    } else if (arg.startsWith('--out=')) {
+      opts.outDir = arg.slice('--out='.length);
+    } else if (arg.startsWith('--out-dir=')) {
+      opts.outDir = arg.slice('--out-dir='.length);
+    } else if (arg.startsWith('--outDir=')) {
+      opts.outDir = arg.slice('--outDir='.length);
+    } else if (arg === '--db') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) throw new Error('Missing value for --db');
+      opts.dbPath = next;
+      i += 1;
+    } else if (arg.startsWith('--db=')) {
+      opts.dbPath = arg.slice('--db='.length);
+    } else if (arg === '--help' || arg === '-h') {
+      console.log('Usage: node scripts/backup.mjs [--out <dir>] [--db <sqlite-path>] [--json]');
+      process.exit(0);
+    } else {
+      throw new Error(\`Unknown argument: \${arg}\`);
+    }
+  }
+  return opts;
+}
+
+export function runBackup({
+  appRoot = DEFAULT_APP_ROOT,
+  outDir = 'backups',
+  dbPath = path.join('server', 'app-data.sqlite'),
+  now = () => new Date(),
+} = {}) {
+  const safeDbPath = resolveSafePath(appRoot, dbPath, '--db');
+  if (!fs.existsSync(safeDbPath) || !fs.statSync(safeDbPath).isFile()) {
+    throw new Error(\`Source SQLite database not found: \${safeDbPath}\`);
+  }
+
+  const safeOutDir = resolveSafePath(appRoot, outDir, '--out');
+  fs.mkdirSync(safeOutDir, { recursive: true });
+  const verifiedOutDir = resolveSafePath(appRoot, safeOutDir, '--out');
+
+  const timestamp = now().toISOString().replace(/[:.]/g, '-');
+  let baseName = \`store-\${timestamp}.sqlite\`;
+  let backupFile = path.join(verifiedOutDir, baseName);
+  let suffix = 1;
+  while (fs.existsSync(backupFile) || fs.existsSync(\`\${backupFile}.sha256\`)) {
+    baseName = \`store-\${timestamp}-\${suffix}.sqlite\`;
+    backupFile = path.join(verifiedOutDir, baseName);
+    suffix += 1;
+  }
+
+  const checksumFile = \`\${backupFile}.sha256\`;
+  const tmpToken = \`\${process.pid}-\${crypto.randomBytes(6).toString('hex')}\`;
+  const tmpSqlite = path.join(verifiedOutDir, \`.backup-\${tmpToken}.tmp.sqlite\`);
+  const tmpChecksum = path.join(verifiedOutDir, \`.backup-\${tmpToken}.tmp.sha256\`);
+
+  let sourceDb = null;
+  let verifyDb = null;
+  try {
+    sourceDb = new DatabaseSync(safeDbPath);
+    sourceDb.exec('PRAGMA busy_timeout = 5000;');
+    sourceDb.prepare('VACUUM INTO ?').run(tmpSqlite);
+    sourceDb.close();
+    sourceDb = null;
+
+    verifyDb = new DatabaseSync(tmpSqlite, { readOnly: true });
+    const checkRow = verifyDb.prepare('PRAGMA quick_check;').get();
+    verifyDb.close();
+    verifyDb = null;
+    if (!checkRow || String(checkRow.quick_check).toLowerCase() !== 'ok') {
+      throw new Error('Generated SQLite backup failed PRAGMA quick_check.');
+    }
+
+    const sha256 = computeFileSha256(tmpSqlite);
+    const bytes = fs.statSync(tmpSqlite).size;
+
+    fs.renameSync(tmpSqlite, backupFile);
+    fs.writeFileSync(tmpChecksum, \`\${sha256}  \${baseName}\\n\`, 'utf8');
+    fs.renameSync(tmpChecksum, checksumFile);
+
+    return {
+      ok: true,
+      backupFile,
+      checksumFile,
+      fileName: baseName,
+      sha256,
+      bytes,
+      timestamp,
+    };
+  } catch (err) {
+    if (sourceDb) {
+      try { sourceDb.close(); } catch {}
+    }
+    if (verifyDb) {
+      try { verifyDb.close(); } catch {}
+    }
+    try { fs.rmSync(tmpSqlite, { force: true }); } catch {}
+    try { fs.rmSync(tmpChecksum, { force: true }); } catch {}
+    throw err;
+  }
+}
+
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  }
+})();
+if (isMain) {
+  try {
+    const cli = parseCliArgs(process.argv.slice(2));
+    const result = runBackup({ outDir: cli.outDir, dbPath: cli.dbPath });
+    if (cli.json) {
+      console.log(JSON.stringify(result));
+    } else {
+      console.log(\`Backup created: \${result.backupFile}\`);
+      console.log(\`SHA-256: \${result.sha256} (\${result.checksumFile})\`);
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(\`Backup failed: \${message}\`);
+    process.exit(1);
+  }
+}
+`;
+}
+
+function buildRestoreScript(): string {
+  return `import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_APP_ROOT = path.resolve(__dirname, '..');
+
+function canonicalizePath(targetPath) {
+  const pending = [];
+  let current = path.resolve(targetPath);
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    pending.unshift(path.basename(current));
+    current = parent;
+  }
+  const base = fs.existsSync(current) ? fs.realpathSync(current) : current;
+  return pending.length > 0 ? path.join(base, ...pending) : base;
+}
+
+export function resolveSafePath(appRoot, rawInput, label) {
+  if (typeof rawInput !== 'string' || !rawInput.trim()) {
+    throw new Error(\`Invalid \${label}: path must be a non-empty string.\`);
+  }
+  if (rawInput.includes('\\0')) {
+    throw new Error(\`Invalid \${label}: null byte detected in path.\`);
+  }
+  const segments = rawInput.split(/[\\\\/]+/);
+  if (segments.includes('..')) {
+    throw new Error(\`Refusing path traversal in \${label}: "\${rawInput}"\`);
+  }
+
+  const rootReal = fs.realpathSync(path.resolve(appRoot));
+  const candidate = path.isAbsolute(rawInput)
+    ? path.resolve(rawInput)
+    : path.resolve(rootReal, rawInput);
+  const canonical = canonicalizePath(candidate);
+  const rel = path.relative(rootReal, canonical);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(\`Refusing path outside application root in \${label}: "\${rawInput}"\`);
+  }
+  return canonical;
+}
+
+export function computeFileSha256(filePath) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(65536);
+    while (true) {
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead <= 0) break;
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+export function parseChecksumFile(content, expectedFileName) {
+  const lines = String(content || '')
+    .split(/\\r?\\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) {
+    throw new Error('Checksum file is empty.');
+  }
+  const match = /^([a-fA-F0-9]{64})(?:[ \\t]+\\*?(.+))?$/.exec(lines[0]);
+  if (!match) {
+    throw new Error('Malformed SHA-256 checksum file.');
+  }
+  const expectedHash = match[1].toLowerCase();
+  const listedName = match[2] ? match[2].trim() : null;
+  if (listedName) {
+    if (listedName.includes('/') || listedName.includes('\\\\') || listedName.includes('..')) {
+      throw new Error(\`Invalid filename in checksum file: "\${listedName}"\`);
+    }
+    if (listedName !== expectedFileName) {
+      throw new Error(
+        \`Checksum filename mismatch: expected "\${expectedFileName}", found "\${listedName}". Refusing to restore.\`,
+      );
+    }
+  }
+  return expectedHash;
+}
+
+function parseCliArgs(argv) {
+  const opts = {
+    from: '',
+    dbPath: path.join('server', 'app-data.sqlite'),
+    json: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--json') {
+      opts.json = true;
+    } else if (arg === '--from') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) throw new Error('Missing value for --from');
+      opts.from = next;
+      i += 1;
+    } else if (arg.startsWith('--from=')) {
+      opts.from = arg.slice('--from='.length);
+    } else if (arg === '--db') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) throw new Error('Missing value for --db');
+      opts.dbPath = next;
+      i += 1;
+    } else if (arg.startsWith('--db=')) {
+      opts.dbPath = arg.slice('--db='.length);
+    } else if (arg === '--help' || arg === '-h') {
+      console.log('Usage: node scripts/restore.mjs --from <backup.sqlite> [--db <target-sqlite>] [--json]');
+      process.exit(0);
+    } else {
+      throw new Error(\`Unknown argument: \${arg}\`);
+    }
+  }
+  if (!opts.from) {
+    throw new Error('Missing required argument: --from <backup.sqlite>');
+  }
+  return opts;
+}
+
+export function runRestore({
+  appRoot = DEFAULT_APP_ROOT,
+  from,
+  dbPath = path.join('server', 'app-data.sqlite'),
+} = {}) {
+  const safeBackupPath = resolveSafePath(appRoot, from, '--from');
+  if (!safeBackupPath.toLowerCase().endsWith('.sqlite')) {
+    throw new Error(\`Backup file must have a .sqlite extension: "\${from}"\`);
+  }
+  if (!fs.existsSync(safeBackupPath) || !fs.statSync(safeBackupPath).isFile()) {
+    throw new Error(\`Backup SQLite file not found: \${safeBackupPath}\`);
+  }
+
+  const safeTargetPath = resolveSafePath(appRoot, dbPath, '--db');
+  if (safeBackupPath === safeTargetPath) {
+    throw new Error('Refusing to restore a database onto itself.');
+  }
+
+  const rawChecksumPath = \`\${from}.sha256\`;
+  const safeChecksumPath = resolveSafePath(appRoot, rawChecksumPath, 'checksum file');
+  if (!fs.existsSync(safeChecksumPath) || !fs.statSync(safeChecksumPath).isFile()) {
+    throw new Error(\`Missing required SHA-256 checksum file: \${safeChecksumPath}. Refusing to restore.\`);
+  }
+
+  const expectedHash = parseChecksumFile(
+    fs.readFileSync(safeChecksumPath, 'utf8'),
+    path.basename(safeBackupPath),
+  );
+  const actualHash = computeFileSha256(safeBackupPath);
+  const expectedBuf = Buffer.from(expectedHash, 'hex');
+  const actualBuf = Buffer.from(actualHash, 'hex');
+  if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+    throw new Error(
+      \`SHA-256 checksum mismatch for "\${path.basename(safeBackupPath)}": expected \${expectedHash}, got \${actualHash}. Refusing to restore.\`,
+    );
+  }
+
+  let verifyBackupDb = null;
+  try {
+    verifyBackupDb = new DatabaseSync(safeBackupPath, { readOnly: true });
+    const integrity = verifyBackupDb.prepare('PRAGMA integrity_check;').all();
+    verifyBackupDb.close();
+    verifyBackupDb = null;
+    if (
+      integrity.length !== 1 ||
+      String(integrity[0]?.integrity_check || '').toLowerCase() !== 'ok'
+    ) {
+      throw new Error('Backup SQLite file failed PRAGMA integrity_check. Refusing to restore.');
+    }
+  } catch (err) {
+    if (verifyBackupDb) {
+      try { verifyBackupDb.close(); } catch {}
+    }
+    throw err;
+  }
+
+  const targetDir = path.dirname(safeTargetPath);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const token = \`\${process.pid}-\${crypto.randomBytes(6).toString('hex')}\`;
+  const stagedPath = path.join(targetDir, \`.restore-\${token}.tmp.sqlite\`);
+  const preRestorePath = \`\${safeTargetPath}.pre-restore.bak\`;
+  const preRestoreTmp = path.join(targetDir, \`.pre-restore-\${token}.tmp.bak\`);
+
+  let previousDb = null;
+  let restoredDb = null;
+  let createdPreRestoreBackup = false;
+  try {
+    fs.copyFileSync(safeBackupPath, stagedPath);
+    const stagedHash = computeFileSha256(stagedPath);
+    if (stagedHash !== expectedHash) {
+      throw new Error('Staged backup copy checksum verification failed. Refusing to restore.');
+    }
+
+    if (fs.existsSync(safeTargetPath) && fs.statSync(safeTargetPath).isFile()) {
+      let vacuumBackedUp = false;
+      try {
+        previousDb = new DatabaseSync(safeTargetPath);
+        previousDb.exec('PRAGMA busy_timeout = 5000;');
+        previousDb.prepare('VACUUM INTO ?').run(preRestoreTmp);
+        previousDb.close();
+        previousDb = null;
+        vacuumBackedUp = true;
+      } catch {
+        if (previousDb) {
+          try { previousDb.close(); } catch {}
+          previousDb = null;
+        }
+        try { fs.rmSync(preRestoreTmp, { force: true }); } catch {}
+      }
+      if (!vacuumBackedUp) {
+        fs.copyFileSync(safeTargetPath, preRestoreTmp);
+      }
+      fs.renameSync(preRestoreTmp, preRestorePath);
+      createdPreRestoreBackup = true;
+    }
+
+    fs.renameSync(stagedPath, safeTargetPath);
+    fs.rmSync(\`\${safeTargetPath}-wal\`, { force: true });
+    fs.rmSync(\`\${safeTargetPath}-shm\`, { force: true });
+
+    restoredDb = new DatabaseSync(safeTargetPath, { readOnly: true });
+    const postCheck = restoredDb.prepare('PRAGMA quick_check;').get();
+    restoredDb.close();
+    restoredDb = null;
+    if (!postCheck || String(postCheck.quick_check).toLowerCase() !== 'ok') {
+      throw new Error('Restored SQLite database failed post-restore PRAGMA quick_check.');
+    }
+
+    return {
+      ok: true,
+      restoredFrom: safeBackupPath,
+      targetDb: safeTargetPath,
+      preRestoreBackup: createdPreRestoreBackup ? preRestorePath : null,
+      sha256: actualHash,
+    };
+  } catch (err) {
+    if (previousDb) {
+      try { previousDb.close(); } catch {}
+    }
+    if (restoredDb) {
+      try { restoredDb.close(); } catch {}
+    }
+    try { fs.rmSync(stagedPath, { force: true }); } catch {}
+    try { fs.rmSync(preRestoreTmp, { force: true }); } catch {}
+    throw err;
+  }
+}
+
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  }
+})();
+if (isMain) {
+  try {
+    const cli = parseCliArgs(process.argv.slice(2));
+    const result = runRestore({ from: cli.from, dbPath: cli.dbPath });
+    if (cli.json) {
+      console.log(JSON.stringify(result));
+    } else {
+      console.log(\`Restored database: \${result.targetDb}\`);
+      console.log(\`Verified SHA-256: \${result.sha256}\`);
+      if (result.preRestoreBackup) {
+        console.log(\`Previous DB saved to: \${result.preRestoreBackup}\`);
+      }
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(\`Restore failed: \${message}\`);
+    process.exit(1);
+  }
+}
+`;
+}
+
 export function generateFullStackBundle(rawProject: Project): Record<string, string> {
   const project = stripSecrets(rawProject);
   const hasSeo = hasEcommerceProductCatalog(project);
@@ -194,6 +683,8 @@ export function generateFullStackBundle(rawProject: Project): Record<string, str
       ...pkg.scripts,
       'dev:api': 'node server/index.mjs',
       migrate: 'node server/index.mjs --migrate-only',
+      backup: 'node scripts/backup.mjs',
+      restore: 'node scripts/restore.mjs',
       'start:fullstack': 'npm run build && node server/index.mjs',
     };
     pkg.dependencies.fastify = '^5.2.1';
@@ -221,6 +712,10 @@ export function generateFullStackBundle(rawProject: Project): Record<string, str
   base['start.bat'] = `@echo off\r\necho Starting Full-Stack Store...\r\nif not exist node_modules call npm install\r\nif not exist dist call npm run build\r\nnode server/index.mjs\r\n`;
   base['build.bat'] = `@echo off\r\necho Building ${project.name} Production Assets...\r\nif not exist node_modules call npm install\r\ncall npm run build\r\n`;
   base['backup.bat'] = `@echo off\r\nif not exist backups mkdir backups\r\nfor /f "tokens=1-3 delims=/ " %%a in ('date /t') do set dt=%%c-%%a-%%b\r\nif exist server\\app-data.sqlite copy /Y server\\app-data.sqlite "backups\\app-data-backup.sqlite"\r\ncopy /Y project.json "backups\\project-backup.json"\r\necho Backup completed in backups\\ directory.\r\n`;
+
+  // Cross-platform SQLite backup & restore scripts with SHA-256 integrity verification
+  base['scripts/backup.mjs'] = buildBackupScript();
+  base['scripts/restore.mjs'] = buildRestoreScript();
 
   // Structured backend & database migration files (Section 11 & 15.1)
   base['backend/database/migrations/001_init.sql'] = `-- SQLite E-Commerce Schema Migration (001_init.sql)
@@ -1283,8 +1778,11 @@ npm run start:fullstack
 
   base['HOSTING_GUIDE.md'] = `# Hosting & Deployment Guide — ${project.name}
 
-## 1. Windows One-Click Startup
-Double-click \`start.bat\` or run \`npm run start:fullstack\`. Use \`backup.bat\` to back up \`server/app-data.sqlite\` and \`project.json\`.
+## 1. Startup, Backup & Restore
+- **Cross-platform (Linux / macOS / Windows)**: Run \`npm run start:fullstack\` to build and launch the store.
+- **Online SQLite backup (WAL-safe)**: Run \`npm run backup\` (or \`node scripts/backup.mjs --out backups\`) to create \`backups/store-<timestamp>.sqlite\` and its \`.sha256\` checksum.
+- **Verified restore**: Stop the server and run \`npm run restore -- --from backups/store-<timestamp>.sqlite\`. The script verifies the SHA-256 checksum, backs up the existing database to \`server/app-data.sqlite.pre-restore.bak\`, and atomically replaces the target database.
+- **Windows One-Click helpers**: Double-click \`start.bat\` or use \`backup.bat\` to copy \`server/app-data.sqlite\` and \`project.json\`.
 
 ## 2. Local Network & Public Internet Hosting (CGNAT Notice)
 \`server/index.mjs\` binds to \`127.0.0.1:4000\` by default. Set \`HOST=0.0.0.0\` to share on LAN Wi-Fi. Note that residential ISPs using **CGNAT** block direct router port-forwarding; use a VPS, Cloudflare Tunnel, or Tailscale Funnel with HTTPS for public traffic.
