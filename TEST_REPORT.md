@@ -39,3 +39,13 @@ The build emitted 15 JavaScript chunks. All were below the 500 kB limit.
 - 5 project-audit tests covering failed repairs, a generated COD order, draft acceptance, and long prompt inputs.
 
 Android APK and AAB packaging and live provider API calls were outside this verification run. Android readiness was covered with simulated JDK and SDK environments.
+
+## Follow-up edge-case verification
+
+The follow-up run reproduced and fixed two issues. T39 now preserves long compound export filenames across repeated sanitization (`29103af`). T43 now closes replaced listeners when hosting starts overlap for the same project (`12df41c`). Regression assertions cover both cases.
+
+Targeted checks also passed for malformed and multiline CSV, Windows reserved filenames, protected workspace retention, stale build cancellation, bounded log lines, and local hosting recovery after a failed port bind.
+
+- Focused run passed 49 tests across six files.
+- `npm run verify:agent -- --json` passed all six stages in 95,409 ms, including 311 Vitest tests and 14 Playwright tests.
+- `npm run docs:check -- --json` passed for 14 root scripts and 17 relative links.
