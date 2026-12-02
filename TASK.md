@@ -45,7 +45,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T10` | Structured JSON logging, redaction & `/api/health/ready` in exports | `packages/generator` | P1 | `T09` | `C2` | commit bf006a0, 10 storeSecurity+generator / 97 total |
 | [x] | `T11` | Cross-platform `backup.mjs` & `restore.mjs` with SHA-256 verification | `packages/generator` | P1 | `T09` | `C2` | commit f86de4a, 6 generator / 98 total |
 | [x] | `T12` | RAG BM25 retrieval, Vietnamese diacritic folding & citation verifier | `packages/generator` | P1 | — | `C` | commit b1346c9, 12 supportChat / 101 total |
-| [ ] | `T13` | Order lifecycle state machine & atomic stock/quota reconciliation | `packages/generator` | P0 | `T09` | `C2` |
+| [x] | `T13` | Order lifecycle state machine & atomic stock/quota reconciliation | `packages/generator` | P0 | `T09` | `C2` | commit f75248e, 9 sales+vnpay / 104 total |
 | [ ] | `T14` | OpenAPI 3.1 contract emission & live route conformance tests | `packages/generator` | P2 | `T10`, `T13` | `C3` |
 | [ ] | `T15` | Eliminate 1.46 MB Studio bundle bloat (replace `lucide-react` wildcard) | `packages/templates`, `apps/studio` | P1 | — | `D` |
 | [ ] | `T16` | Automated Playwright accessibility & keyboard navigation suite | `apps/studio`, `tests/e2e` | P1 | — | `D` |
@@ -335,7 +335,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T13 — Order lifecycle state machine & atomic stock/quota reconciliation
+### [x] T13 — Order lifecycle state machine & atomic stock/quota reconciliation — commit f75248e, 9 sales+vnpay / 104 total pass
 - **Workspace**: `packages/generator`
 - **Priority**: P0 | **Depends On**: `T09` | **Parallel Group**: `C2`
 - **Target Files**:
