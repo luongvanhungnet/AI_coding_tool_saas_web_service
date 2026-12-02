@@ -13,6 +13,15 @@ import { generateVnpayPaymentModule } from './vnpay.js';
 import { generateStoreSeoModule, hasEcommerceProductCatalog } from './emitters/storeSeo.js';
 import { buildServerSecurityModule } from './storeSecurity.js';
 import { GENERATED_SALES_SERVER_MJS } from './salesServerTemplate.js';
+import { emitOpenApiSpecJson } from './emitters/openApiEmitter.js';
+
+export {
+  emitOpenApiSpecJson,
+  generateOpenApiSpec,
+  resolveOpenApiModuleFlags,
+  type OpenApiDocument,
+  type OpenApiModuleFlags,
+} from './emitters/openApiEmitter.js';
 
 async function fetchDemoMedia(project: Project): Promise<Array<[string, ArrayBuffer]>> {
   return Promise.all(demoMediaFiles(project).map(async file => {
@@ -1826,8 +1835,9 @@ app.setNotFoundHandler((req, reply) => {
 const sweepIntervalEnv = Number(process.env.ORDER_EXPIRY_SWEEP_INTERVAL_MS);
 const sweepIntervalMs =
   Number.isFinite(sweepIntervalEnv) && sweepIntervalEnv >= 0 ? sweepIntervalEnv : 60_000;
+let sweepTimer = null;
 if (sweepIntervalMs > 0) {
-  const sweepTimer = setInterval(() => {
+  sweepTimer = setInterval(() => {
     try {
       salesService.sweepExpiredOrders();
     } catch {
@@ -1836,14 +1846,36 @@ if (sweepIntervalMs > 0) {
   }, sweepIntervalMs);
   sweepTimer.unref();
 }
+app.addHook('onClose', async () => {
+  if (sweepTimer) {
+    clearInterval(sweepTimer);
+    sweepTimer = null;
+  }
+});
 
-const port = Number(process.env.PORT || 4000);
-const host = process.env.HOST || '127.0.0.1';
-await app.listen({ port, host });
-app.log.info({ host, port, migrationsApplied: migrationResult.totalApplied }, 'Full-stack server listening');
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  }
+})();
+if (isMain) {
+  const port = Number(process.env.PORT || 4000);
+  const host = process.env.HOST || '127.0.0.1';
+  await app.listen({ port, host });
+  app.log.info({ host, port, migrationsApplied: migrationResult.totalApplied }, 'Full-stack server listening');
+}
+
+export { app, db };
 `;
 
+  base['backend/openapi.json'] = emitOpenApiSpecJson(project);
+
   base['API_DOCS.md'] = `# Full-Stack E-Commerce REST API Reference — ${project.name}
+
+Machine-readable OpenAPI 3.1.0 specification: [\`backend/openapi.json\`](./backend/openapi.json)
 
 Start both frontend build & backend server:
 \`\`\`bash
