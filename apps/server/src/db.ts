@@ -1,7 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { decryptSecret, encryptSecret } from './crypto.js';
+import {
+  type MasterKeyInput,
+  decryptSecret,
+  encryptSecret,
+  generateMasterKey,
+  loadMasterKey,
+  normalizeMasterKey,
+  rotateEncryptionKey,
+  writeMasterKey,
+} from './crypto.js';
 
 export interface AiSettingsRecord {
   encryptedApiKey: string | null;
@@ -190,6 +199,73 @@ export class StudioDatabase {
     } catch {
       return null;
     }
+  }
+
+  rotateMasterKey(options: {
+    oldKey?: MasterKeyInput;
+    newKey?: MasterKeyInput;
+    persistKeyFile?: boolean;
+  } = {}): { rotated: boolean; hadStoredKey: boolean } {
+    const newKeyBuf =
+      options.newKey !== undefined ? normalizeMasterKey(options.newKey) : generateMasterKey();
+    const explicitOldKeyBuf =
+      options.oldKey !== undefined ? normalizeMasterKey(options.oldKey) : undefined;
+    const persistKeyFile = options.persistKeyFile !== false;
+
+    const settings = this.getAiSettings();
+    const hadStoredKey = settings.encryptedApiKey !== null;
+
+    if (!hadStoredKey) {
+      if (persistKeyFile) {
+        writeMasterKey(this.dataDir, newKeyBuf);
+      }
+      return { rotated: true, hadStoredKey: false };
+    }
+
+    const oldKeyBuf = explicitOldKeyBuf ?? loadMasterKey(this.dataDir);
+    const rotatedCipher = rotateEncryptionKey(oldKeyBuf, newKeyBuf, settings.encryptedApiKey!);
+    const updatedAt = new Date().toISOString();
+
+    let wroteKeyFile = false;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare('UPDATE ai_settings SET encrypted_api_key = ?, updated_at = ? WHERE id = 1')
+        .run(rotatedCipher, updatedAt);
+      if (persistKeyFile) {
+        writeMasterKey(this.dataDir, newKeyBuf);
+        wroteKeyFile = true;
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback errors if transaction already closed
+      }
+      if (wroteKeyFile) {
+        try {
+          writeMasterKey(this.dataDir, oldKeyBuf);
+        } catch {
+          // Best-effort restore of previous key file
+        }
+      }
+      throw err;
+    }
+
+    return { rotated: true, hadStoredKey: true };
+  }
+
+  reencryptStoredApiKey(
+    oldKey: MasterKeyInput,
+    newKey: MasterKeyInput,
+    options: { persistKeyFile?: boolean } = {},
+  ): { rotated: boolean; hadStoredKey: boolean } {
+    return this.rotateMasterKey({
+      oldKey,
+      newKey,
+      persistKeyFile: options.persistKeyFile,
+    });
   }
 
   recordAiRequest(item: Omit<AiRequestHistoryItem, 'dateKey'>): void {

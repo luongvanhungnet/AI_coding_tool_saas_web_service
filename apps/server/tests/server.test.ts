@@ -4,7 +4,258 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createEmptyProject, formatCommandMarkdown } from '@templateforge/core';
 import { createProjectFromCompleteTemplate } from '@templateforge/templates';
+import { DatabaseSync } from 'node:sqlite';
 import { createServer } from '../src/app.js';
+import {
+  SecretDecryptionError,
+  decryptSecret,
+  decryptSecretWithKey,
+  encryptSecret,
+  encryptSecretWithKey,
+  generateMasterKey,
+  reencryptSecret,
+  rotateEncryptionKey,
+} from '../src/crypto.js';
+import { StudioDatabase } from '../src/db.js';
+
+describe('apps/server — AES-256-GCM crypto & key rotation', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-crypto-test-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('round-trips secrets via dataDir and explicit keys with unique IVs', () => {
+    const apiKey = 'sk-roundtrip-secret-abc123-đặc-biệt';
+    const c1 = encryptSecret(apiKey, tmpDir);
+    const c2 = encryptSecret(apiKey, tmpDir);
+    expect(c1).not.toBe(c2);
+    expect(decryptSecret(c1, tmpDir)).toBe(apiKey);
+    expect(decryptSecret(c2, tmpDir)).toBe(apiKey);
+
+    // Empty string round-trip
+    const emptyCipher = encryptSecret('', tmpDir);
+    expect(decryptSecret(emptyCipher, tmpDir)).toBe('');
+
+    // Explicit Buffer and hex string master keys
+    const keyBuf = generateMasterKey();
+    const keyHex = keyBuf.toString('hex');
+    const cBuf = encryptSecretWithKey(apiKey, keyBuf);
+    expect(decryptSecretWithKey(cBuf, keyHex)).toBe(apiKey);
+    expect(decryptSecretWithKey(cBuf, keyBuf)).toBe(apiKey);
+  });
+
+  it('rotates encryption keys cleanly and rejects invalid keys without leaking secrets', () => {
+    const rawSecret = 'sk-rotate-me-secret-987654';
+    const oldKey = generateMasterKey();
+    const newKey = generateMasterKey();
+    const oldPayload = encryptSecretWithKey(rawSecret, oldKey);
+
+    const rotatedPayload = rotateEncryptionKey(oldKey, newKey, oldPayload);
+    expect(rotatedPayload).not.toBe(oldPayload);
+    expect(decryptSecretWithKey(rotatedPayload, newKey)).toBe(rawSecret);
+
+    // Alias reencryptSecret works identically
+    const thirdKey = generateMasterKey();
+    const reencrypted = reencryptSecret(newKey.toString('hex'), thirdKey.toString('hex'), rotatedPayload);
+    expect(decryptSecretWithKey(reencrypted, thirdKey)).toBe(rawSecret);
+
+    // Old key can no longer decrypt rotated payload
+    let oldErr: unknown;
+    try {
+      decryptSecretWithKey(rotatedPayload, oldKey);
+    } catch (err) {
+      oldErr = err;
+    }
+    expect(oldErr).toBeInstanceOf(SecretDecryptionError);
+    expect((oldErr as SecretDecryptionError).code).toBe('AUTH_FAILED');
+    expect(String(oldErr)).not.toContain(rawSecret);
+    expect(String(oldErr)).not.toContain(oldKey.toString('hex'));
+    expect(String(oldErr)).not.toContain(newKey.toString('hex'));
+
+    // Invalid key formats throw SecretDecryptionError with INVALID_KEY
+    expect(() => rotateEncryptionKey('not-a-hex-key', newKey, oldPayload)).toThrow(SecretDecryptionError);
+    expect(() => rotateEncryptionKey(oldKey, Buffer.alloc(16), oldPayload)).toThrow(SecretDecryptionError);
+    try {
+      rotateEncryptionKey(oldKey, 'deadbeef', oldPayload);
+    } catch (err) {
+      expect(err).toBeInstanceOf(SecretDecryptionError);
+      expect((err as SecretDecryptionError).code).toBe('INVALID_KEY');
+      expect(String(err)).not.toContain('deadbeef');
+      expect(String(err)).not.toContain(oldKey.toString('hex'));
+    }
+  });
+
+  it('rejects tampered ciphertext, tampered IV/tag, truncated auth tags, and malformed envelopes', () => {
+    const rawSecret = 'sk-tamper-sensitive-xyz789';
+    const key = generateMasterKey();
+    const payload = encryptSecretWithKey(rawSecret, key);
+    const [ivB64, tagB64, dataB64] = payload.split(':');
+
+    const flipFirstByte = (b64: string): string => {
+      const buf = Buffer.from(b64, 'base64');
+      buf[0] ^= 0xff;
+      return buf.toString('base64');
+    };
+
+    // Tampered ciphertext, IV, and auth tag -> AUTH_FAILED
+    const tamperedCases = [
+      `${ivB64}:${tagB64}:${flipFirstByte(dataB64)}`,
+      `${flipFirstByte(ivB64)}:${tagB64}:${dataB64}`,
+      `${ivB64}:${flipFirstByte(tagB64)}:${dataB64}`,
+    ];
+    for (const tampered of tamperedCases) {
+      let caught: unknown;
+      try {
+        decryptSecretWithKey(tampered, key);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(SecretDecryptionError);
+      expect((caught as SecretDecryptionError).code).toBe('AUTH_FAILED');
+      expect(String(caught)).not.toContain(rawSecret);
+      expect(String(caught)).not.toContain(key.toString('hex'));
+      expect(String(caught)).not.toContain(tampered);
+    }
+
+    // Truncated auth tag (12 bytes instead of 16 bytes), truncated IV (8 bytes), malformed envelopes -> MALFORMED_ENVELOPE
+    const truncatedTagB64 = Buffer.from(tagB64, 'base64').subarray(0, 12).toString('base64');
+    const truncatedIvB64 = Buffer.from(ivB64, 'base64').subarray(0, 8).toString('base64');
+    const malformedCases = [
+      `${ivB64}:${truncatedTagB64}:${dataB64}`,
+      `${truncatedIvB64}:${tagB64}:${dataB64}`,
+      `${ivB64}:${tagB64.slice(0, -4)}:${dataB64}`,
+      '',
+      'not-an-envelope',
+      'a:b',
+      'a:b:c:d',
+      `!!!invalid!!!:${tagB64}:${dataB64}`,
+      `${ivB64}:!!!invalid!!!:${dataB64}`,
+      `${ivB64}:${tagB64}:!!!invalid!!!`,
+    ];
+    for (const malformed of malformedCases) {
+      let caught: unknown;
+      try {
+        decryptSecretWithKey(malformed, key);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(SecretDecryptionError);
+      expect((caught as SecretDecryptionError).code).toBe('MALFORMED_ENVELOPE');
+      expect(String(caught)).not.toContain(rawSecret);
+      expect(String(caught)).not.toContain(key.toString('hex'));
+    }
+  });
+
+  it('fails closed on wrong master key or missing key file without leaking secrets', () => {
+    const rawSecret = 'sk-wrong-key-secret-555';
+    const dirA = fs.mkdtempSync(path.join(tmpDir, 'dir-a-'));
+    const dirB = fs.mkdtempSync(path.join(tmpDir, 'dir-b-'));
+    const emptyDir = fs.mkdtempSync(path.join(tmpDir, 'dir-empty-'));
+
+    const payloadA = encryptSecret(rawSecret, dirA);
+    // Ensure dirB has a different master key
+    encryptSecret('other-secret', dirB);
+
+    let wrongKeyErr: unknown;
+    try {
+      decryptSecret(payloadA, dirB);
+    } catch (err) {
+      wrongKeyErr = err;
+    }
+    expect(wrongKeyErr).toBeInstanceOf(SecretDecryptionError);
+    expect((wrongKeyErr as SecretDecryptionError).code).toBe('AUTH_FAILED');
+    expect(String(wrongKeyErr)).not.toContain(rawSecret);
+
+    // Missing key file fails closed and does not silently create .secret.key
+    let missingErr: unknown;
+    try {
+      decryptSecret(payloadA, emptyDir);
+    } catch (err) {
+      missingErr = err;
+    }
+    expect(missingErr).toBeInstanceOf(SecretDecryptionError);
+    expect((missingErr as SecretDecryptionError).code).toBe('INVALID_KEY');
+    expect(fs.existsSync(path.join(emptyDir, '.secret.key'))).toBe(false);
+  });
+
+  it('migrates StudioDatabase stored API keys safely across key rotations and preserves state on failure', () => {
+    const rawSecret = 'sk-studio-db-rotation-secret-777';
+    const db = new StudioDatabase(tmpDir);
+    try {
+      // Rotate when no API key is stored yet
+      const initialKey = generateMasterKey();
+      const emptyRotation = db.rotateMasterKey({ newKey: initialKey });
+      expect(emptyRotation).toEqual({ rotated: true, hadStoredKey: false });
+      expect(fs.readFileSync(path.join(tmpDir, '.secret.key'), 'utf8').trim()).toBe(initialKey.toString('hex'));
+
+      // Store API key and verify encryption under initialKey
+      db.updateAiSettings({ apiKey: rawSecret });
+      const beforeCipher = db.getAiSettings().encryptedApiKey!;
+      expect(beforeCipher).toBeTruthy();
+      expect(decryptSecretWithKey(beforeCipher, initialKey)).toBe(rawSecret);
+
+      // Failed rotation with wrong oldKey must throw SecretDecryptionError and leave DB + key file untouched
+      const wrongOldKey = generateMasterKey();
+      const candidateKey = generateMasterKey();
+      expect(() => db.reencryptStoredApiKey(wrongOldKey, candidateKey)).toThrow(SecretDecryptionError);
+      expect(db.getAiSettings().encryptedApiKey).toBe(beforeCipher);
+      expect(fs.readFileSync(path.join(tmpDir, '.secret.key'), 'utf8').trim()).toBe(initialKey.toString('hex'));
+      expect(db.getDecryptedUserApiKey()).toBe(rawSecret);
+
+      // Successful auto-generated rotation via rotateMasterKey()
+      const rotated = db.rotateMasterKey();
+      expect(rotated).toEqual({ rotated: true, hadStoredKey: true });
+      const afterCipher = db.getAiSettings().encryptedApiKey!;
+      expect(afterCipher).not.toBe(beforeCipher);
+      expect(db.getDecryptedUserApiKey()).toBe(rawSecret);
+
+      // Old key cannot decrypt new DB ciphertext
+      expect(() => decryptSecretWithKey(afterCipher, initialKey)).toThrow(SecretDecryptionError);
+
+      // Explicit reencryptStoredApiKey() to a known target key
+      const currentKeyHex = fs.readFileSync(path.join(tmpDir, '.secret.key'), 'utf8').trim();
+      const explicitTargetKey = generateMasterKey();
+      const explicitRes = db.reencryptStoredApiKey(currentKeyHex, explicitTargetKey);
+      expect(explicitRes).toEqual({ rotated: true, hadStoredKey: true });
+      expect(fs.readFileSync(path.join(tmpDir, '.secret.key'), 'utf8').trim()).toBe(explicitTargetKey.toString('hex'));
+      expect(db.getDecryptedUserApiKey()).toBe(rawSecret);
+    } finally {
+      db.close();
+    }
+
+    // Reopen DB and verify decrypted key persists across restarts
+    const reopened = new StudioDatabase(tmpDir);
+    try {
+      expect(reopened.getDecryptedUserApiKey()).toBe(rawSecret);
+
+      // Tamper with stored ciphertext directly in SQLite
+      const rawDb = new DatabaseSync(path.join(tmpDir, 'studio.sqlite'));
+      try {
+        const currentCipher = reopened.getAiSettings().encryptedApiKey!;
+        const [ivB64, tagB64, dataB64] = currentCipher.split(':');
+        const tamperedData = Buffer.from(dataB64, 'base64');
+        tamperedData[0] ^= 0x01;
+        rawDb
+          .prepare('UPDATE ai_settings SET encrypted_api_key = ? WHERE id = 1')
+          .run(`${ivB64}:${tagB64}:${tamperedData.toString('base64')}`);
+      } finally {
+        rawDb.close();
+      }
+
+      const keyBeforeTamperRotate = fs.readFileSync(path.join(tmpDir, '.secret.key'), 'utf8').trim();
+      expect(() => reopened.rotateMasterKey()).toThrow(SecretDecryptionError);
+      expect(fs.readFileSync(path.join(tmpDir, '.secret.key'), 'utf8').trim()).toBe(keyBeforeTamperRotate);
+      expect(reopened.getDecryptedUserApiKey()).toBeNull();
+    } finally {
+      reopened.close();
+    }
+  });
+});
 
 describe('apps/server — Fastify + SQLite + DeepSeek integration', () => {
   let tmpDir: string;
