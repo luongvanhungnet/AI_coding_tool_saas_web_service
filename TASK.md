@@ -52,7 +52,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T17` | 100-template render smoke test & Studio-vs-Generator parity audit | `packages/templates`, `packages/generator` | P1 | `T15` | `D2` | commit d4e6fce, 101 templates+generator / 200 total |
 | [x] | `T18` | IndexedDB versioned migration, quota recovery & export secret guard | `apps/studio` | P2 | `T05` | `D2` | commit 22d1879, 9 storage / 209 total |
 | [x] | `T19` | Cross-platform `build-agent` SDK detection, build queue & error codes | `apps/build-agent` | P1 | — | `E` | commit 5b2f703, 6 build-agent / 213 total |
-| [ ] | `T20` | Unified agent verification harness (`scripts/verify-all.mjs --json`) | `scripts/`, root | P0 | `T06`, `T09`, `T10`, `T15` | `F` |
+| [x] | `T20` | Unified agent verification harness (`scripts/verify-all.mjs --json`) | `scripts/`, root | P0 | `T06`, `T09`, `T10`, `T15` | `F` | commit d89d86b, 5/5 offline stages / 213 total |
 
 > **Parallelism Rule**: Tasks sharing no transitive `Depends On` edge and touching disjoint `Target Files` (e.g., `T01`, `T05`, `T06`, `T08`, `T09`, `T12`, `T15`, `T16`, `T19`) can be assigned simultaneously to parallel AI coding agents in separate worktrees.
 
@@ -497,7 +497,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T20 — Unified agent verification harness (`scripts/verify-all.mjs --json`)
+### [x] T20 — Unified agent verification harness (`scripts/verify-all.mjs --json`) — `d89d86b`, 5/5 offline stages / 213 Vitest tests pass
 - **Workspace**: `scripts/`, root
 - **Priority**: P0 | **Depends On**: `T06`, `T09`, `T10`, `T15` | **Parallel Group**: `F`
 - **Target Files**:
