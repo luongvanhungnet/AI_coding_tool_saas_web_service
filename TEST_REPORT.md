@@ -1,53 +1,41 @@
-# Test Report — TemplateForge E-Commerce & App Builder
+# Release Verification — TemplateForge Studio
 
-Verified on **2026-11-22** on Windows (`Node v24.14.1`, `npm 11.11.0`, `7.77 GB` physical RAM).
+Verified 2026-12-02 on Ubuntu 26.04.1 LTS (Linux x86-64) with Node.js 22.23.5 and npm 10.9.9. The verified code revision before the release documentation commits was `cec4503`.
 
-## 1. Summary of Executed Verification Commands
+## Verification harness
 
-| Check | Command | Result | Duration / Details |
-|---|---|---|---|
-| Legacy syntax check | `node -c server.js` | Passed (exit 0) | Legacy 2D Game Studio preserved intact |
-| Monorepo Production Build | `npm run build` | Passed (exit 0) | All 6 workspaces compiled cleanly; Studio `vite build` transformed 1,660 modules in `4.72s` |
-| Monorepo TypeScript check | `npm run typecheck` | Passed (exit 0) | All 6 workspaces (`core`, `templates`, `generator`, `server`, `build-agent`, `studio`) passed `tsc --noEmit` |
-| Unit & Integration Suite | `npm test` (Vitest v3.2.7) | **24/24 passed** across 5 files | Total duration `19.29s` |
-| End-to-End Suite | `npm run test:e2e` (Playwright) | **3/3 passed** | Total duration `14.0s` |
+`npm run verify:agent -- --skip-e2e --json` exited 0 in 54,934 ms. Five stages passed. Playwright ran separately.
 
-## 2. Vitest Suite Breakdown (`npm test` — 24/24 Passed)
+| Stage | Result | Duration (ms) |
+| --- | --- | ---: |
+| `typecheck` | Passed | 10,449 |
+| `build` | Passed | 13,945 |
+| `unit-tests` | Passed | 27,826 |
+| `legacy-syntax` | Passed | 37 |
+| `dsl-fullstack-smoke` | Passed | 2,674 |
+| `e2e` | Skipped | 0 |
 
-1. **`packages/core/tests/core.test.ts` — 11/11 passed (84ms)**
-   - Security validators (URL allowlist, path traversal rejection, Android package ID, CSV formula-injection neutralization, `stripSecrets`).
-   - Schema migration (`0.9.0` -> `1.0.0`) and `__proto__` prototype-pollution rejection.
-   - Structured & text command DSL (`CREATE_APP`, `ADD_PAGE`, `ADD_TEMPLATE`, `UPDATE_PROPERTY`, `SET_THEME`, `ENABLE`) + Section 6 E-Commerce shorthand (`CREATE_STORE`, `USE theme.modern`, `USE product.grid`, `SET currency "VND"`, `SET product.grid.columns 4`, `ENABLE guest_checkout`, `DISABLE product.wishlist`).
-   - Template compatibility enforcement (`checkCompatibility` rejects incompatible templates) and `generateTemplateLock`.
-   - `CommerceEngine` minor-unit currency calculations, coupon validation (`SAVE10`), wishlist, atomic stock deduction (`3 -> 1`), order status updates, idempotency key duplicate order protection, and `getStoreAnalytics()` (separating paid revenue from pending COD orders and estimated profit).
-   - `LocalAuthEngine` PBKDF2-SHA256 password hashing (zero plaintext passwords in storage).
+- **Typecheck and build:** All 6 workspaces passed.
+- **Vitest 3.2.7:** 310 tests passed across 20 files. The run reported 0 failures and 0 skipped tests.
+- **Legacy Studio:** Syntax checks passed for both server entry files. The HTTP tests covered startup on an ephemeral port, starter projects, credential masking, and rejection of requests outside the public directory.
+- **DSL export smoke:** Both e-commerce examples passed lint, export, two migration runs, and live readiness checks. Each export contained 59 files and applied three migrations.
+- **Documentation:** `npm run docs:check -- --json` passed for 14 root scripts and 17 relative links.
 
-2. **`packages/templates/tests/templates.test.tsx` — 4/4 passed (72ms)**
-   - Verified all **100 templates** register across 10 categories (Layout: 12, UI: 15, Data: 13, Business: 10, Visualization: 4, Action: 12, Device: 5, Auth: 4, Ecommerce: 10, CompleteProject: 15) and all default props pass manifest validation.
-   - Verified all 15 Complete Project Templates (10 E-Commerce store templates + 5 Business templates) assemble solely from reusable templates via `applyCommands()`.
+## Studio production bundle
 
-3. **`packages/generator/tests/generator.test.ts` — 4/4 passed (16,520ms)**
-   - Verified tree-shaken source emission, zero secrets, `template-lock.json`, `commands.txt`, `.env.example`, `start.bat`, `build.bat`, `backup.bat`, and `backend/database/migrations/001_init.sql`.
-   - Built standalone Expense Manager and Auth-enabled apps with real `tsc --noEmit` and `vite build`.
-   - Built and spawned the exported **Full-Stack E-Commerce Store (`project.clothing_store`)** (`node server/index.mjs`) on a live ephemeral port and verified:
-     - `GET /api/products` & `GET /api/categories`
-     - `POST /api/checkout` (confirmed server ignores spoofed `$0.01` client price, applies `SAVE10` discount in minor units to produce `$367.42`, enforces `idempotencyKey` on duplicate submission, and deducts stock in SQLite from `12 -> 10`)
-     - `POST /api/admin/products` returns `401` unauthenticated
-     - `POST /api/auth/login` (`admin@store.com` / `Admin1234!`), `PATCH /api/admin/orders/:id/status` (`Shipped`), and `GET /api/admin/analytics` (`200 OK`).
+The build emitted 15 JavaScript chunks. All were below the 500 kB limit.
 
-4. **`apps/server/tests/server.test.ts` — 3/3 passed (333ms)**
-   - Verified AES-256-GCM DeepSeek API key encryption at rest, AI command validation, token accounting, and rate limiting.
+| Chunk | File | Size (kB) | Gzip (kB) |
+| --- | --- | ---: | ---: |
+| Entry point | `index-BFKKPuz9.js` | 1.26 | 0.68 |
+| Largest JavaScript chunk | `generator-core-zNVuatTF.js` | 361.13 | 86.58 |
 
-5. **`apps/build-agent/tests/agent.test.ts` — 2/2 passed (576ms)**
-   - Verified loopback Bearer pairing token (`401`), Origin check (`403`), path traversal block (`400`), and local HTTP static hosting.
+## Playwright
 
-## 3. Playwright E2E Breakdown (`npm run test:e2e` — 3/3 Passed)
+`npm run test:e2e` passed **14/14 tests** in 56.8s using Playwright 1.65.1 and headless Microsoft Edge 158.0.4370.45.
 
-1. **Desktop Business MVP Acceptance (`7.3s`)**: Starter creation, AI preview/apply & invalid command rejection, zero-AI manual edits, Undo/Redo, Command Editor sync, live preview calculations, IndexedDB persistence, Source ZIP export, and standalone `vite build` + HTTP run.
-2. **Mobile Touchscreen Editor (`976ms`)**: Mobile bottom bar, slide-up template & property drawers, tap-to-add.
-3. **Section 23 E-Commerce MVP Workflow (`2.0s`)**:
-   - Created `"Urban Thread Clothing"` from `project.clothing_store`.
-   - Customized hero headline manually with **0 AI tokens**.
-   - Applied AI promotional flash sale banner preview.
-   - Opened **Store Management Dashboard** (`mode-store-admin`) and published new product `"Cashmere Scarf"` (`$55`, stock `8`).
-   - Switched to Customer Preview, searched `"Cashmere Scarf"`, added to cart, completed **Cash on Delivery** checkout for `"Alex Customer"`, and verified order and inventory update in Store Management Dashboard.
+- 6 desktop and mobile accessibility and keyboard tests.
+- 3 Studio MVP workflows covering editing, export, and e-commerce.
+- 5 project-audit tests covering failed repairs, a generated COD order, draft acceptance, and long prompt inputs.
+
+Android APK and AAB packaging and live provider API calls were outside this verification run. Android readiness was covered with simulated JDK and SDK environments.
