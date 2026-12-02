@@ -1,8 +1,8 @@
-# TASK.md — Autonomous AI Coding Agent Backlog (20 Future Tasks)
+# TASK.md — Autonomous AI Coding Agent Backlog (50 Tasks: T01–T50)
 
 > **Audience**: Autonomous AI coding agents & multi-agent orchestrators.
-> **Scope**: 20 deterministic, machine-verifiable engineering tasks for `templateforge-studio` (`packages/core`, `packages/templates`, `packages/generator`, `apps/server`, `apps/studio`, `apps/build-agent`, `scripts/`, `tests/e2e`).
-> **Baseline**: Phases 1–6 and Advanced E-Commerce Packages 1–8 are completed (see [Completed Baseline Archive](#completed-baseline-archive)).
+> **Scope**: 50 deterministic, machine-verifiable engineering tasks for `templateforge-studio` (`packages/core`, `packages/templates`, `packages/generator`, `apps/server`, `apps/studio`, `apps/build-agent`, `scripts/`, `tests/e2e`).
+> **Baseline**: Phases 1–6 and Advanced E-Commerce Packages 1–8 are completed (see [Completed Baseline Archive](#completed-baseline-archive)). Tasks `T01`–`T20` form Wave 1; `T21`–`T50` form Wave 2.
 
 ---
 
@@ -53,6 +53,36 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T18` | IndexedDB versioned migration, quota recovery & export secret guard | `apps/studio` | P2 | `T05` | `D2` | commit 22d1879, 9 storage / 209 total |
 | [x] | `T19` | Cross-platform `build-agent` SDK detection, build queue & error codes | `apps/build-agent` | P1 | — | `E` | commit 5b2f703, 6 build-agent / 213 total |
 | [x] | `T20` | Unified agent verification harness (`scripts/verify-all.mjs --json`) | `scripts/`, root | P0 | `T06`, `T09`, `T10`, `T15` | `F` | commit d89d86b, 5/5 offline stages / 213 total |
+| [x] | `T21` | Action engine recursion guard, safe expression eval & trace log | `packages/core` | P1 | — | `G` | commit ed2cc63, 26 core / 217 total |
+| [ ] | `T22` | History manager snapshot compaction & bounded stack cap | `packages/core` | P1 | — | `G` |
+| [ ] | `T23` | Security validator hardening (`assertSafeObject`, `sanitizeCsvCell`, `isSafeUrl`) | `packages/core` | P0 | — | `G` |
+| [ ] | `T24` | Template lockfile integrity verifier (`verifyTemplateLock`) | `packages/core` | P1 | `T05` | `G2` |
+| [ ] | `T25` | Commerce coupon redemption caps, min-subtotal & CSV export hardening | `packages/core` | P1 | `T08` | `G2` |
+| [ ] | `T26` | AES-256-GCM key rotation & tamper/wrong-key error handling | `apps/server` | P1 | `T01` | `H` |
+| [ ] | `T27` | Relevant-template retriever determinism, alias boost & budget cap | `packages/core` | P1 | `T02` | `H` |
+| [ ] | `T28` | Project audit oscillation & no-op repair loop detection | `apps/server`, `packages/core` | P1 | `T04` | `H2` |
+| [ ] | `T29` | Server demo catalog idempotency & `seed-demo-catalog --verify` | `apps/server`, `packages/core`, `scripts/` | P1 | — | `H` |
+| [ ] | `T30` | Server body size limits, CORS allowlist & AI history pagination bounds | `apps/server` | P0 | `T26` | `H2` |
+| [ ] | `T31` | VNPay 2.1.0 IPN idempotency, `vnp_Amount` check & replay guard | `packages/generator` | P1 | `T13` | `I` |
+| [ ] | `T32` | Exported support ticket lifecycle, rate limiting & admin reply workflow | `packages/generator` | P1 | `T09` | `I` |
+| [ ] | `T33` | Store SEO emitter XML escaping, canonical URLs & JSON-LD validation | `packages/generator` | P1 | — | `I` |
+| [ ] | `T34` | Auth companion PBKDF2 constant-time verify & session revocation | `packages/generator`, `packages/core` | P1 | `T10` | `I2` |
+| [ ] | `T35` | Deterministic `generateAppFiles()` hash & zero-placeholder-import audit | `packages/generator` | P2 | `T14`, `T33` | `I2` |
+| [ ] | `T36` | CompleteProject templates (`15` presets) schema & DSL lint suite | `packages/templates`, `packages/core` | P1 | `T15` | `J` |
+| [ ] | `T37` | Studio store undo/redo, selection reset & dirty-state unit tests | `apps/studio` | P1 | `T18` | `J` |
+| [ ] | `T38` | Preview namespace isolation & store reset collision guard | `apps/studio` | P1 | — | `J` |
+| [ ] | `T39` | Safe download & ZIP export filename sanitization + secret guard | `apps/studio` | P1 | `T15` | `J2` |
+| [ ] | `T40` | DataManager & CommandEditor inline validation & CSV/JSON import guard | `apps/studio` | P2 | `T37` | `J2` |
+| [ ] | `T41` | Build-agent pairing token rotation, constant-time auth & lockout | `apps/build-agent` | P0 | `T19` | `K` |
+| [ ] | `T42` | Build-agent `realpath` symlink jail & workspace disk-quota cleanup | `apps/build-agent` | P1 | `T19` | `K` |
+| [ ] | `T43` | Build-agent local HTTP host SPA fallback, MIME types & clean shutdown | `apps/build-agent` | P1 | `T19` | `K` |
+| [ ] | `T44` | Build-agent job cancellation, log ring-buffer & stale-job recovery | `apps/build-agent` | P1 | `T19`, `T42` | `K2` |
+| [ ] | `T45` | Build-agent `/api/env` Android/JDK remediation contract & docs sync | `apps/build-agent`, root | P2 | `T41`, `T43` | `K2` |
+| [ ] | `T46` | Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean` | `scripts/` | P1 | `T20` | `L` |
+| [ ] | `T47` | Legacy 2D Game Studio (`server.js`) automated health & starter tests | root, `tests/` | P1 | — | `L` |
+| [ ] | `T48` | Examples DSL regression suite (`compile-dsl --check` + `openapi.json`) | `packages/generator`, `examples/` | P1 | — | `L` |
+| [ ] | `T49` | Docs & CLI flag consistency checker (`scripts/check-docs.mjs`) | `scripts/`, root | P2 | `T46` | `L2` |
+| [ ] | `T50` | Full release-readiness verification & `TEST_REPORT.md` / `CHANGELOG.md` sync | `scripts/`, root | P0 | `T20`, `T46`, `T48`, `T49` | `L2` |
 
 > **Parallelism Rule**: Tasks sharing no transitive `Depends On` edge and touching disjoint `Target Files` (e.g., `T01`, `T05`, `T06`, `T08`, `T09`, `T12`, `T15`, `T16`, `T19`) can be assigned simultaneously to parallel AI coding agents in separate worktrees.
 
@@ -524,6 +554,616 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 - **Verification**:
   - `npm run verify:agent -- --skip-e2e --json` exits `0` with valid JSON report where all stages pass.
   - `git status --porcelain` shows no untracked temp files after run.
+
+---
+
+## Track G: Core Engine, Actions, Security & Undo/Redo (`packages/core`)
+
+### [x] T21 — Action engine recursion guard, safe expression eval & trace log — `ed2cc63`, 26 core / 217 total tests pass
+- **Workspace**: `packages/core`
+- **Priority**: P1 | **Depends On**: None | **Parallel Group**: `G`
+- **Target Files**:
+  - `packages/core/src/actions/engine.ts`
+  - `packages/core/tests/core.test.ts`
+- **Current Gap**:
+  - Chained UI actions in `packages/core/src/actions/engine.ts` need an explicit recursion/step cap and structured execution trace to prevent infinite action loops and aid debugging.
+- **Requirements**:
+  1. Add a configurable `maxDepth` (default `16`) and `maxSteps` (default `64`) guard in `packages/core/src/actions/engine.ts`, throwing a typed `ActionExecutionLimitError` when exceeded.
+  2. Ensure template interpolation / condition evaluation rejects prototype-chain keys (`__proto__`, `constructor`, `prototype`) and never invokes `eval` or `Function`.
+  3. Return an optional structured execution trace (`{ step, actionType, target, durationMs, status }`) for tests and Studio inspection.
+- **Invariants**:
+  - Zero `eval` / `new Function` usage; existing valid action flows execute identically.
+- **Verification**:
+  - `npx vitest run packages/core/tests/core.test.ts`
+  - Add unit tests covering cyclic action chains, prototype-key interpolation rejection, and execution trace output.
+
+---
+
+### [ ] T22 — History manager snapshot compaction & bounded stack cap
+- **Workspace**: `packages/core`
+- **Priority**: P1 | **Depends On**: None | **Parallel Group**: `G`
+- **Target Files**:
+  - `packages/core/src/history/history.ts`
+  - `packages/core/tests/core.test.ts`
+- **Current Gap**:
+  - `HistoryManager` in `packages/core/src/history/history.ts` should enforce a bounded undo stack, deduplicate consecutive identical snapshots, and verify redo-stack clearing on new mutations.
+- **Requirements**:
+  1. Enforce a configurable `maxEntries` cap (default `50`), evicting the oldest entry in O(1)/bounded memory when exceeded.
+  2. Skip pushing no-op snapshots when serialized state equals the current top entry.
+  3. Guarantee `undo()` / `redo()` return deep-cloned/immutable snapshots so caller mutations never corrupt stored history frames.
+- **Invariants**:
+  - `canUndo` / `canRedo` flags remain accurate after `push`, `undo`, `redo`, and `clear`.
+- **Verification**:
+  - `npx vitest run packages/core/tests/core.test.ts`
+
+---
+
+### [ ] T23 — Security validator hardening (`assertSafeObject`, `sanitizeCsvCell`, `isSafeUrl`)
+- **Workspace**: `packages/core`
+- **Priority**: P0 | **Depends On**: None | **Parallel Group**: `G`
+- **Target Files**:
+  - `packages/core/src/security/validators.ts`
+  - `packages/core/tests/core.test.ts`
+- **Current Gap**:
+  - Edge cases in nested arrays/objects, leading-whitespace CSV formula payloads (`\t=1+1`, `\r@SUM(...)`), and obfuscated URL schemes (`java\tscript:`, protocol-relative `//evil.com` when strict HTTPS/relative is expected) need explicit hardening.
+- **Requirements**:
+  1. Ensure `assertSafeObject()` recursively traverses nested plain objects and arrays (with cycle/depth protection) to reject `__proto__`, `constructor`, and `prototype` keys everywhere.
+  2. Harden `sanitizeCsvCell()` against leading whitespace/control characters before `=`, `+`, `-`, `@`, `\t`, `\r` and properly quote/escape embedded quotes and newlines.
+  3. Harden `isSafeUrl()` to reject control characters, `javascript:`, `vbscript:`, `data:text/html`, and malformed URLs while permitting safe `https:`, `http:`, `mailto:`, `tel:`, and relative `/` paths.
+- **Invariants**:
+  - `stripSecrets()` continues redacting all API keys, secrets, and tokens recursively.
+- **Verification**:
+  - `npx vitest run packages/core/tests/core.test.ts`
+
+---
+
+### [ ] T24 — Template lockfile integrity verifier (`verifyTemplateLock`)
+- **Workspace**: `packages/core`
+- **Priority**: P1 | **Depends On**: `T05` | **Parallel Group**: `G2`
+- **Target Files**:
+  - `packages/core/src/registry/registry.ts`
+  - `packages/core/src/registry/types.ts`
+  - `packages/core/src/index.ts`
+  - `packages/core/tests/core.test.ts`
+- **Current Gap**:
+  - `generateTemplateLock()` emits `template-lock.json`, but there is no `verifyTemplateLock(project, lockfile, registry)` API to detect missing templates, major-version mismatches, or tampered lock entries before export.
+- **Requirements**:
+  1. Implement and export `verifyTemplateLock()` returning `{ valid: boolean, missing: string[], versionMismatches: Array<{ id, expected, actual }>, warnings: string[] }`.
+  2. Support semver minor/patch compatibility while flagging major-version drift or unknown template IDs.
+  3. Add unit tests covering valid lockfiles, missing templates, major-version drift, and alias resolution.
+- **Invariants**:
+  - Existing `generateTemplateLock()` output format remains 100% backward-compatible.
+- **Verification**:
+  - `npx vitest run packages/core/tests/core.test.ts`
+
+---
+
+### [ ] T25 — Commerce coupon redemption caps, min-subtotal & CSV export hardening
+- **Workspace**: `packages/core`
+- **Priority**: P1 | **Depends On**: `T08` | **Parallel Group**: `G2`
+- **Target Files**:
+  - `packages/core/src/commerce/store.ts`
+  - `packages/core/tests/sales.test.ts`
+- **Current Gap**:
+  - Coupon validation and order CSV export in `packages/core/src/commerce/store.ts` need explicit test coverage and enforcement for `minSubtotal`, `maxUses` / per-customer caps, expiration timestamps, and CSV formula sanitization on customer-supplied fields.
+- **Requirements**:
+  1. Enforce `minSubtotal`, `expiresAt`, and `maxUses` deterministically during coupon application and checkout, returning typed error codes (`COUPON_EXPIRED`, `COUPON_MIN_SUBTOTAL`, `COUPON_USAGE_LIMIT`).
+  2. Ensure CSV order export passes every customer/product/address cell through `sanitizeCsvCell()`.
+  3. Add boundary tests in `packages/core/tests/sales.test.ts` for expired coupons, below-minimum subtotals, exhausted usage caps, and formula-injection strings (`=CMD|...`).
+- **Invariants**:
+  - Minor-unit integer arithmetic invariant (`total === subtotal - discount + shipping + tax`) remains exact.
+- **Verification**:
+  - `npx vitest run packages/core/tests/sales.test.ts packages/core/tests/core.test.ts`
+
+---
+
+## Track H: Studio Server, Auth, Audit & Demo Catalog (`apps/server`, `packages/core`)
+
+### [ ] T26 — AES-256-GCM key rotation & tamper/wrong-key error handling
+- **Workspace**: `apps/server`
+- **Priority**: P1 | **Depends On**: `T01` | **Parallel Group**: `H`
+- **Target Files**:
+  - `apps/server/src/crypto.ts`
+  - `apps/server/src/db.ts`
+  - `apps/server/tests/server.test.ts`
+- **Current Gap**:
+  - `apps/server/src/crypto.ts` encrypts stored DeepSeek API keys with AES-256-GCM, but lacks a key-rotation helper (`reencryptSecret`) and explicit tests for tampered ciphertext, truncated auth tags, and wrong master keys.
+- **Requirements**:
+  1. Add `rotateEncryptionKey(oldKey, newKey, payload)` (or `reencryptStoredApiKey`) in `apps/server/src/crypto.ts` and wire a safe DB migration helper on `StudioDatabase`.
+  2. Throw typed `SecretDecryptionError` on invalid GCM auth tags or malformed envelopes without leaking plaintext or key bytes in error messages.
+  3. Add unit tests covering round-trip encryption, key rotation, tampered ciphertext rejection, and wrong-key failure.
+- **Invariants**:
+  - Raw API keys and master encryption secrets never appear in logs or thrown error messages.
+- **Verification**:
+  - `npx vitest run apps/server/tests/server.test.ts`
+
+---
+
+### [ ] T27 — Relevant-template retriever determinism, alias boost & budget cap
+- **Workspace**: `packages/core`
+- **Priority**: P1 | **Depends On**: `T02` | **Parallel Group**: `H`
+- **Target Files**:
+  - `packages/core/src/ai/retriever.ts`
+  - `packages/core/tests/core.test.ts`
+- **Current Gap**:
+  - `packages/core/src/ai/retriever.ts` selects relevant templates for AI planner prompts, but needs deterministic tie-breaking, alias/tag matching, and a strict max-result / character budget cap.
+- **Requirements**:
+  1. Ensure ties in relevance score break deterministically by template ID ascending.
+  2. Boost exact template ID and alias matches, and enforce `maxResults` and `maxPromptChars` caps cleanly.
+  3. Add unit tests covering deterministic ordering, alias hits, empty query fallback, and budget truncation.
+- **Invariants**:
+  - Zero network calls; 100% deterministic output for identical inputs.
+- **Verification**:
+  - `npx vitest run packages/core/tests/core.test.ts`
+
+---
+
+### [ ] T28 — Project audit oscillation & no-op repair loop detection
+- **Workspace**: `apps/server`, `packages/core`
+- **Priority**: P1 | **Depends On**: `T04` | **Parallel Group**: `H2`
+- **Target Files**:
+  - `apps/server/src/audit/handler.ts`
+  - `packages/core/src/ai/auditSpec.ts`
+  - `apps/server/tests/projectAudit.test.ts`
+- **Current Gap**:
+  - `ProjectAuditHandler` can spend all retry attempts if the AI planner repeatedly emits no-op patches or oscillates between two broken states.
+- **Requirements**:
+  1. Compute a deterministic structural fingerprint of `Project` after each repair attempt in `ProjectAuditHandler`.
+  2. Detect repeated fingerprints (no-op or oscillation) and terminate early with a clear `stopReason: 'no_progress'` / `'oscillation_detected'` diagnostic instead of burning remaining attempts.
+  3. Add deterministic unit tests with mocked `plan` callbacks producing identical/oscillating projects.
+- **Invariants**:
+  - Existing `ProjectAuditResult` Zod validation remains intact.
+- **Verification**:
+  - `npx vitest run apps/server/tests/projectAudit.test.ts`
+
+---
+
+### [ ] T29 — Server demo catalog idempotency & `seed-demo-catalog --verify`
+- **Workspace**: `apps/server`, `packages/core`, `scripts/`
+- **Priority**: P1 | **Depends On**: None | **Parallel Group**: `H`
+- **Target Files**:
+  - `apps/server/src/demoCatalog.ts`
+  - `packages/core/src/demo/catalog.ts`
+  - `scripts/seed-demo-catalog.mjs`
+  - `apps/server/tests/server.test.ts`
+- **Current Gap**:
+  - `scripts/seed-demo-catalog.mjs` and `apps/server/src/demoCatalog.ts` need automated verification proving repeated seeding is idempotent and adding `--dry-run` / `--verify` flags for CI checks.
+- **Requirements**:
+  1. Support `--dry-run` and `--verify` in `scripts/seed-demo-catalog.mjs` (validating catalog schema, non-empty slugs/SKUs, and valid image URLs via `isSafeUrl()` without mutating disk).
+  2. Ensure repeated calls to `seedDemoCatalog()` do not duplicate products, categories, or collections.
+  3. Add unit tests verifying idempotency and catalog integrity.
+- **Invariants**:
+  - Zero secret or PII values in demo catalog fixtures.
+- **Verification**:
+  - `npx vitest run apps/server/tests/server.test.ts`
+  - `node scripts/seed-demo-catalog.mjs --verify`
+
+---
+
+### [ ] T30 — Server body size limits, CORS allowlist & AI history pagination bounds
+- **Workspace**: `apps/server`
+- **Priority**: P0 | **Depends On**: `T26` | **Parallel Group**: `H2`
+- **Target Files**:
+  - `apps/server/src/app.ts`
+  - `apps/server/src/db.ts`
+  - `apps/server/tests/server.test.ts`
+- **Current Gap**:
+  - `apps/server` endpoints need explicit regression tests and bounds for oversized JSON payloads (`413`), strict CORS origin allowlisting, and clamped `limit`/`offset` parameters on `GET /api/ai/history`.
+- **Requirements**:
+  1. Enforce explicit Fastify `bodyLimit` (e.g., 1 MB) and clamp `limit` (`1..100`, default `20`) / `offset` (`>= 0`) on `listAiHistory()` and `GET /api/ai/history`.
+  2. Reject disallowed CORS origins cleanly while permitting configured Studio dev/preview origins.
+  3. Add Fastify `inject()` tests verifying `413` on oversized payloads, clamped pagination bounds, and CORS headers.
+- **Invariants**:
+  - Never expose raw API keys in `/api/ai/config` or `/api/ai/history`.
+- **Verification**:
+  - `npx vitest run apps/server/tests/server.test.ts`
+
+---
+
+## Track I: Full-Stack Generator, SEO, Support & Checkout (`packages/generator`)
+
+### [ ] T31 — VNPay 2.1.0 IPN idempotency, `vnp_Amount` check & replay guard
+- **Workspace**: `packages/generator`
+- **Priority**: P1 | **Depends On**: `T13` | **Parallel Group**: `I`
+- **Target Files**:
+  - `packages/generator/src/vnpay.ts`
+  - `packages/generator/tests/vnpay.test.ts`
+- **Current Gap**:
+  - VNPay IPN handlers must strictly reject `vnp_Amount` mismatches (`amount * 100`), invalid `vnp_SecureHash` signatures, and duplicate IPN callbacks for already-paid orders (`RspCode: '02'`).
+- **Requirements**:
+  1. Verify HMAC-SHA512 signature using constant-time comparison (`crypto.timingSafeEqual`).
+  2. Validate `Number(vnp_Amount) === order.totalMinor * 100` (returning `RspCode: '04'` on mismatch) and return `RspCode: '02'` idempotently if order is already confirmed paid.
+  3. Add tests in `packages/generator/tests/vnpay.test.ts` for tampered hash, amount mismatch, replay IPN, and valid confirmation.
+- **Invariants**:
+  - `VNP_HASH_SECRET` is never logged or echoed in HTTP responses.
+- **Verification**:
+  - `npx vitest run packages/generator/tests/vnpay.test.ts`
+
+---
+
+### [ ] T32 — Exported support ticket lifecycle, rate limiting & admin reply workflow
+- **Workspace**: `packages/generator`
+- **Priority**: P1 | **Depends On**: `T09` | **Parallel Group**: `I`
+- **Target Files**:
+  - `packages/generator/src/emitters/supportBackendEmitter.ts`
+  - `packages/generator/src/emitters/supportContracts.ts`
+  - `packages/generator/tests/generator.test.ts`
+- **Current Gap**:
+  - Exported Help Center support ticket routes need explicit state-transition validation (`open -> in_progress -> resolved -> closed`), admin reply persistence, and input length/rate bounds.
+- **Requirements**:
+  1. Enforce valid ticket status transitions and authenticated admin-only access for listing all tickets and posting admin replies.
+  2. Validate ticket subject/message bounds and sanitize output fields against stored XSS.
+  3. Add integration tests verifying ticket creation, unauthorized admin access rejection (`401`/`403`), admin reply, and status transition to `resolved`.
+- **Invariants**:
+  - Customer email/phone PII is never exposed on public endpoints.
+- **Verification**:
+  - `npx vitest run packages/generator/tests/generator.test.ts`
+
+---
+
+### [ ] T33 — Store SEO emitter XML escaping, canonical URLs & JSON-LD validation
+- **Workspace**: `packages/generator`
+- **Priority**: P1 | **Depends On**: None | **Parallel Group**: `I`
+- **Target Files**:
+  - `packages/generator/src/emitters/storeSeo.ts`
+  - `packages/generator/tests/generator.test.ts`
+- **Current Gap**:
+  - `sitemap.xml`, `robots.txt`, canonical links, and `Product` / `BreadcrumbList` JSON-LD emitted by `packages/generator/src/emitters/storeSeo.ts` need strict XML/JSON escaping tests for special characters (`&`, `<`, `>`, `"`, `'`, Unicode/Vietnamese slugs).
+- **Requirements**:
+  1. Escape all XML entities in `sitemap.xml` `<loc>` entries and normalize trailing slashes/origins cleanly.
+  2. Ensure JSON-LD `<script type="application/ld+json">` payloads safely escape `</script>` sequences (`<` -> `\u003c`) and parse as valid JSON matching `schema.org/Product` and `schema.org/BreadcrumbList`.
+  3. Add unit tests covering special characters, missing base URL fallback, and `robots.txt` disallow rules for `/admin` and `/api/`.
+- **Invariants**:
+  - Zero unescaped HTML/script injection vectors in generated SEO tags.
+- **Verification**:
+  - `npx vitest run packages/generator/tests/generator.test.ts`
+
+---
+
+### [ ] T34 — Auth companion PBKDF2 constant-time verify & session revocation
+- **Workspace**: `packages/generator`, `packages/core`
+- **Priority**: P1 | **Depends On**: `T10` | **Parallel Group**: `I2`
+- **Target Files**:
+  - `packages/generator/src/authCompanionTemplate.ts`
+  - `packages/core/src/auth/companion.ts`
+  - `packages/core/src/auth/localAuth.ts`
+  - `packages/core/tests/core.test.ts`
+  - `packages/generator/tests/storeSecurity.test.ts`
+- **Current Gap**:
+  - Auth companion password verification and session tokens need explicit tests for constant-time hash comparison, expired session rejection, and logout token revocation.
+- **Requirements**:
+  1. Ensure PBKDF2 password verification uses `crypto.timingSafeEqual` on equal-length buffers.
+  2. Implement/verify explicit session expiration (`expiresAt`) and server-side logout revocation so revoked tokens fail with `401`.
+  3. Add tests in `packages/core/tests/core.test.ts` and `packages/generator/tests/storeSecurity.test.ts` covering expired sessions, revoked tokens, and invalid passwords.
+- **Invariants**:
+  - Password hashes and session secrets are never returned in user profile payloads.
+- **Verification**:
+  - `npx vitest run packages/core/tests/core.test.ts packages/generator/tests/storeSecurity.test.ts`
+
+---
+
+### [ ] T35 — Deterministic `generateAppFiles()` hash & zero-placeholder-import audit
+- **Workspace**: `packages/generator`
+- **Priority**: P2 | **Depends On**: `T14`, `T33` | **Parallel Group**: `I2`
+- **Target Files**:
+  - `packages/generator/src/generate.ts`
+  - `packages/generator/src/exports.ts`
+  - `packages/generator/tests/generator.test.ts`
+- **Current Gap**:
+  - Repeated calls to `generateAppFiles()` / full-stack export for the same normalized `Project` should produce byte-identical file maps (deterministic ordering, no unseeded timestamps) with zero unresolved local imports.
+- **Requirements**:
+  1. Audit `generateAppFiles()` and full-stack export emitters so generated file paths and contents are deterministic for identical inputs.
+  2. Add a static import-resolution test verifying every relative `./` or `../` import in generated `.ts`/`.tsx`/`.mjs` files resolves to an emitted file in the output map.
+  3. Fix any non-deterministic object key ordering or missing relative import uncovered.
+- **Invariants**:
+  - `stripSecrets()` remains enforced across all exported config/project artifacts.
+- **Verification**:
+  - `npx vitest run packages/generator/tests/generator.test.ts`
+
+---
+
+## Track J: Templates, Studio UI & State Management (`packages/templates`, `apps/studio`)
+
+### [ ] T36 — CompleteProject templates (`15` presets) schema & DSL lint suite
+- **Workspace**: `packages/templates`, `packages/core`
+- **Priority**: P1 | **Depends On**: `T15` | **Parallel Group**: `J`
+- **Target Files**:
+  - `packages/templates/src/projects/completeProjects.ts`
+  - `packages/templates/tests/templates.test.tsx`
+- **Current Gap**:
+  - While individual component templates are smoke-tested, the 15 `CompleteProject` presets in `packages/templates/src/projects/completeProjects.ts` also need automated validation against `ProjectSchema`, `migrateProject()`, and `serializeProjectToCommands()` + `lintCommandScript()`.
+- **Requirements**:
+  1. Add a parameterized Vitest suite iterating over all `CompleteProject` entries in `packages/templates/src/projects/completeProjects.ts`.
+  2. Assert each preset passes `ProjectSchema.parse()`, `migrateProject()`, `stripSecrets()`, and serializes to DSL commands that pass `lintCommandScript()` with zero errors.
+  3. Fix any preset metadata, broken component reference, or schema warning discovered.
+- **Invariants**:
+  - All 15 CompleteProject presets remain registered and intact.
+- **Verification**:
+  - `npx vitest run packages/templates/tests/templates.test.tsx`
+
+---
+
+### [ ] T37 — Studio store undo/redo, selection reset & dirty-state unit tests
+- **Workspace**: `apps/studio`
+- **Priority**: P1 | **Depends On**: `T18` | **Parallel Group**: `J`
+- **Target Files**:
+  - `apps/studio/src/store/useStudioStore.ts`
+  - `apps/studio/tests/store.test.ts` (new)
+  - `vitest.config.ts`
+- **Current Gap**:
+  - `apps/studio/src/store/useStudioStore.ts` coordinates project state, page switching, component selection, and undo/redo without dedicated Vitest unit tests.
+- **Requirements**:
+  1. Create `apps/studio/tests/store.test.ts` (registered in `vitest.config.ts`) testing `addComponent`, `updateComponentProps`, `removeComponent`, `undo`, `redo`, and `setActivePage` selection clearing.
+  2. Verify deleting a selected component clears `selectedComponentId` cleanly instead of leaving a dangling ID.
+  3. Verify `applyCommands` mutations integrate cleanly with undo/redo history.
+- **Invariants**:
+  - Store preview data (`tf_preview_<projectId>`) remains isolated from design-time undo/redo.
+- **Verification**:
+  - `npx vitest run apps/studio/tests/store.test.ts`
+
+---
+
+### [ ] T38 — Preview namespace isolation & store reset collision guard
+- **Workspace**: `apps/studio`
+- **Priority**: P1 | **Depends On**: None | **Parallel Group**: `J`
+- **Target Files**:
+  - `apps/studio/src/utils/previewNamespace.ts`
+  - `apps/studio/src/components/StoreManagementPanel.tsx`
+  - `apps/studio/tests/storage.test.ts`
+- **Current Gap**:
+  - Multi-project preview isolation in `apps/studio/src/utils/previewNamespace.ts` needs explicit unit tests proving keys for project A never overwrite or reset keys for project B, and invalid/empty project IDs are normalized safely.
+- **Requirements**:
+  1. Sanitize `projectId` in `previewNamespace.ts` to prevent key collisions or `localStorage` prefix spoofing.
+  2. Add unit tests in `apps/studio/tests/storage.test.ts` verifying namespace isolation between two projects and scoped `resetPreviewStore` behavior.
+- **Invariants**:
+  - `tf_preview_<projectId>` prefix convention remains backward-compatible for valid IDs.
+- **Verification**:
+  - `npx vitest run apps/studio/tests/storage.test.ts`
+
+---
+
+### [ ] T39 — Safe download & ZIP export filename sanitization + secret guard
+- **Workspace**: `apps/studio`
+- **Priority**: P1 | **Depends On**: `T15` | **Parallel Group**: `J2`
+- **Target Files**:
+  - `apps/studio/src/utils/download.ts`
+  - `apps/studio/src/components/PublishPanel.tsx`
+  - `apps/studio/tests/storage.test.ts`
+- **Current Gap**:
+  - Exported ZIP/JSON/TXT filenames derived from user-editable project names in `apps/studio/src/utils/download.ts` and `PublishPanel.tsx` need strict sanitization against path separators (`../`, `/`, `\`), control characters, and reserved OS filenames.
+- **Requirements**:
+  1. Add a deterministic `sanitizeExportFilename(name, ext)` helper in `apps/studio/src/utils/download.ts` stripping unsafe characters, collapsing dots/slashes, and falling back to `templateforge-export` when empty.
+  2. Ensure every export path in `PublishPanel.tsx` uses `sanitizeExportFilename()` and `stripSecrets()`.
+  3. Add unit tests in `apps/studio/tests/storage.test.ts` covering `../etc/passwd`, `CON`/`NUL` Windows names, Unicode titles, and empty strings.
+- **Invariants**:
+  - Zero raw secrets in any downloaded file.
+- **Verification**:
+  - `npx vitest run apps/studio/tests/storage.test.ts`
+
+---
+
+### [ ] T40 — DataManager & CommandEditor inline validation & CSV/JSON import guard
+- **Workspace**: `apps/studio`
+- **Priority**: P2 | **Depends On**: `T37` | **Parallel Group**: `J2`
+- **Target Files**:
+  - `apps/studio/src/components/DataManager.tsx`
+  - `apps/studio/src/components/CommandEditor.tsx`
+  - `apps/studio/tests/store.test.ts`
+- **Current Gap**:
+  - `DataManager.tsx` JSON/CSV record imports and `CommandEditor.tsx` DSL editing should surface clear inline validation diagnostics (using `assertSafeObject()` and `lintCommandScript()`) before applying mutations.
+- **Requirements**:
+  1. Validate imported JSON records in `DataManager.tsx` with `assertSafeObject()` and size/array-shape checks, surfacing non-crashing inline error messages on malformed input.
+  2. Integrate `lintCommandScript()` diagnostics (line number + rule code) into `CommandEditor.tsx` preview/check feedback.
+  3. Add unit tests for helper validation functions in `apps/studio/tests/store.test.ts`.
+- **Invariants**:
+  - Existing `DataManager` and `CommandEditor` `data-testid` attributes and Playwright selectors remain unchanged.
+- **Verification**:
+  - `npx vitest run apps/studio/tests/store.test.ts`
+
+---
+
+## Track K: Build Agent, Packaging & Local Hosting (`apps/build-agent`)
+
+### [ ] T41 — Build-agent pairing token rotation, constant-time auth & lockout
+- **Workspace**: `apps/build-agent`
+- **Priority**: P0 | **Depends On**: `T19` | **Parallel Group**: `K`
+- **Target Files**:
+  - `apps/build-agent/src/auth.ts`
+  - `apps/build-agent/src/app.ts`
+  - `apps/build-agent/tests/agent.test.ts`
+- **Current Gap**:
+  - `apps/build-agent/src/auth.ts` pairing token checks should use `crypto.timingSafeEqual` and enforce temporary backoff/rate-limiting after repeated invalid Bearer attempts.
+- **Requirements**:
+  1. Use `crypto.timingSafeEqual` for Bearer token verification (handling unequal-length inputs safely without timing leaks).
+  2. Add an in-memory consecutive-auth-failure rate limiter returning `429` (`ERR_AUTH_RATE_LIMITED`) after excessive failed attempts, with configurable window for tests.
+  3. Add unit tests in `apps/build-agent/tests/agent.test.ts` for constant-time auth, unequal-length token rejection, and rate-limited `429` responses.
+- **Invariants**:
+  - Loopback binding (`127.0.0.1`) and Origin allowlist remain strictly enforced.
+- **Verification**:
+  - `npx vitest run apps/build-agent/tests/agent.test.ts`
+
+---
+
+### [ ] T42 — Build-agent `realpath` symlink jail & workspace disk-quota cleanup
+- **Workspace**: `apps/build-agent`
+- **Priority**: P1 | **Depends On**: `T19` | **Parallel Group**: `K`
+- **Target Files**:
+  - `apps/build-agent/src/workspace.ts`
+  - `apps/build-agent/tests/agent.test.ts`
+- **Current Gap**:
+  - Path traversal guards in `apps/build-agent/src/workspace.ts` should also canonicalize existing parent directories via `fs.realpath` to block symlink escapes and prune stale workspaces beyond a configurable count/age cap.
+- **Requirements**:
+  1. Resolve existing parent paths with `fs.realpath` and verify containment within the canonicalized workspace root, rejecting symlink escapes with `ERR_PATH_TRAVERSAL`.
+  2. Add a bounded workspace retention helper (`pruneOldWorkspaces`, default keep latest `10`) invoked cleanly without deleting active builds.
+  3. Add unit tests covering `..` traversal, symlink escape rejection, and old workspace pruning.
+- **Invariants**:
+  - Never delete files outside the designated `workspaces/` root.
+- **Verification**:
+  - `npx vitest run apps/build-agent/tests/agent.test.ts`
+
+---
+
+### [ ] T43 — Build-agent local HTTP host SPA fallback, MIME types & clean shutdown
+- **Workspace**: `apps/build-agent`
+- **Priority**: P1 | **Depends On**: `T19` | **Parallel Group**: `K`
+- **Target Files**:
+  - `apps/build-agent/src/localHost.ts`
+  - `apps/build-agent/tests/agent.test.ts`
+- **Current Gap**:
+  - `apps/build-agent/src/localHost.ts` serves built Vite `dist/` bundles locally, but needs explicit automated tests for MIME types (`.js`, `.css`, `.svg`, `.json`), SPA `index.html` fallback, `X-Content-Type-Options: nosniff`, path traversal rejection, and clean `stop()`.
+- **Requirements**:
+  1. Ensure `localHost.ts` sets `X-Content-Type-Options: nosniff`, accurate `Content-Type` headers, and serves `index.html` for extensionless client-side routes while returning `404` for missing static assets and `403` for `..` traversal.
+  2. Ensure `stop()` closes all keep-alive sockets cleanly so ports are released immediately.
+  3. Add live HTTP tests in `apps/build-agent/tests/agent.test.ts`.
+- **Invariants**:
+  - Binds exclusively to `127.0.0.1` (loopback).
+- **Verification**:
+  - `npx vitest run apps/build-agent/tests/agent.test.ts`
+
+---
+
+### [ ] T44 — Build-agent job cancellation, log ring-buffer & stale-job recovery
+- **Workspace**: `apps/build-agent`
+- **Priority**: P1 | **Depends On**: `T19`, `T42` | **Parallel Group**: `K2`
+- **Target Files**:
+  - `apps/build-agent/src/builder.ts`
+  - `apps/build-agent/src/app.ts`
+  - `apps/build-agent/tests/agent.test.ts`
+- **Current Gap**:
+  - Queued or active builds in `apps/build-agent/src/builder.ts` lack a cancellation endpoint, bounded log line storage, and clean status transition when aborted.
+- **Requirements**:
+  1. Cap per-job stored log lines in `builder.ts` (ring buffer, e.g. max `500` lines) to prevent unbounded memory growth.
+  2. Add `DELETE /api/builds/:id` (authenticated) to cancel a queued job immediately or terminate an active child build process cleanly, marking status `cancelled`.
+  3. Add unit tests verifying log ring-buffer cap and cancellation of queued builds.
+- **Invariants**:
+  - Cancelled builds never leave orphaned queue slots blocking subsequent builds.
+- **Verification**:
+  - `npx vitest run apps/build-agent/tests/agent.test.ts`
+
+---
+
+### [ ] T45 — Build-agent `/api/env` Android/JDK remediation contract & docs sync
+- **Workspace**: `apps/build-agent`, root
+- **Priority**: P2 | **Depends On**: `T41`, `T43` | **Parallel Group**: `K2`
+- **Target Files**:
+  - `apps/build-agent/src/envCheck.ts`
+  - `apps/build-agent/tests/agent.test.ts`
+  - `KNOWN_ISSUES.md`
+- **Current Gap**:
+  - `detectEnvironment()` in `apps/build-agent/src/envCheck.ts` should return a machine-readable remediation array (`{ code, severity, message, fixCommand }`) when JDK != 17/21 or `ANDROID_HOME` is missing, aligned with `KNOWN_ISSUES.md` #1.
+- **Requirements**:
+  1. Add structured `remediations` entries in `detectEnvironment()` for unsupported JDK major versions (e.g. JDK 25) and missing Android SDK, while keeping `webBuildReady: true` when Node/npm are present.
+  2. Add unit tests simulating JDK 25 and JDK 17 + Android SDK environments.
+  3. Update `KNOWN_ISSUES.md` #1 if any field names changed.
+- **Invariants**:
+  - Never report fake `androidBuildReady: true` when JDK 17/21 or Android SDK is absent.
+- **Verification**:
+  - `npx vitest run apps/build-agent/tests/agent.test.ts`
+
+---
+
+## Track L: Tooling, CI Gates, Documentation & Legacy Guard (`scripts/`, root, `tests/e2e`)
+
+### [ ] T46 — Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean`
+- **Workspace**: `scripts/`
+- **Priority**: P1 | **Depends On**: `T20` | **Parallel Group**: `L`
+- **Target Files**:
+  - `scripts/verify-all.mjs`
+  - `COMMAND_REFERENCE.md`
+- **Current Gap**:
+  - `scripts/verify-all.mjs` runs all 6 stages sequentially, but agents doing targeted verification or CI reporting need `--only <stage[,stage]>`, `--skip <stage[,stage]>`, `--markdown` report formatting, and `--assert-clean` to fail if `git status --porcelain` changed during verification.
+- **Requirements**:
+  1. Add `--only <stages>`, `--skip <stages>`, `--markdown`, and `--assert-clean` flags to `scripts/verify-all.mjs`.
+  2. Validate stage names cleanly and exit non-zero on unknown stage names or dirty tree under `--assert-clean`.
+  3. Document the new flags in `COMMAND_REFERENCE.md`.
+- **Invariants**:
+  - Existing `npm run verify:agent -- --skip-e2e --json` contract remains 100% backward-compatible.
+- **Verification**:
+  - `node scripts/verify-all.mjs --only legacy --json`
+  - `npm run verify:agent -- --skip-e2e --json`
+
+---
+
+### [ ] T47 — Legacy 2D Game Studio (`server.js`) automated health & starter tests
+- **Workspace**: root, `tests/`
+- **Priority**: P1 | **Depends On**: None | **Parallel Group**: `L`
+- **Target Files**:
+  - `server.js`
+  - `starter-projects.js`
+  - `tests/legacy-server.test.ts` (new)
+  - `vitest.config.ts`
+- **Current Gap**:
+  - Legacy 2D Game Studio (`server.js`, `starter-projects.js`) only has a `node --check` syntax check and no automated HTTP integration test verifying its endpoints and secret isolation.
+- **Requirements**:
+  1. Add `tests/legacy-server.test.ts` (registered in `vitest.config.ts`) that imports/spawns `server.js` on an ephemeral port (`PORT=0`) with a temp project/DB path if needed.
+  2. Verify health/root response (`200`), starter project listing from `starter-projects.js`, and path-traversal rejection (`400`/`403`/`404`).
+  3. Ensure `server.js` cleanly shuts down in `afterAll` without leaving background handles.
+- **Invariants**:
+  - Zero modifications that break `npm start` / `npm run legacy:game-studio` or TemplateForge Studio workspaces.
+- **Verification**:
+  - `npx vitest run tests/legacy-server.test.ts`
+
+---
+
+### [ ] T48 — Examples DSL regression suite (`compile-dsl --check` + `openapi.json`)
+- **Workspace**: `packages/generator`, `examples/`
+- **Priority**: P1 | **Depends On**: None | **Parallel Group**: `L`
+- **Target Files**:
+  - `packages/generator/tests/examples.test.ts` (new)
+  - `examples/ecommerce.dsl.md`
+  - `examples/ecommerce-advanced.dsl.md`
+- **Current Gap**:
+  - Every `.dsl.md` file in `examples/` should be verified together in a dedicated regression suite covering lint, compile, full-stack export, and OpenAPI emission.
+- **Requirements**:
+  1. Create `packages/generator/tests/examples.test.ts` discovering all `examples/*.dsl.md` files dynamically.
+  2. For each example: run `lintCommandScript()`, `applyCommands()`, `generateFullStackStore()` (or export pipeline), and validate emitted `backend/openapi.json` and `template-lock.json`.
+  3. Ensure zero raw secrets or unresolved template IDs appear in any example output.
+- **Invariants**:
+  - Runs 100% in-memory / temp dir with zero leftover files in `examples/` or repo root.
+- **Verification**:
+  - `npx vitest run packages/generator/tests/examples.test.ts`
+
+---
+
+### [ ] T49 — Docs & CLI flag consistency checker (`scripts/check-docs.mjs`)
+- **Workspace**: `scripts/`, root
+- **Priority**: P2 | **Depends On**: `T46` | **Parallel Group**: `L2`
+- **Target Files**:
+  - `scripts/check-docs.mjs` (new)
+  - `package.json`
+  - `COMMAND_REFERENCE.md`
+  - `README.md`
+- **Current Gap**:
+  - Root `package.json` scripts and CLI flags across `scripts/*.mjs` can drift from `COMMAND_REFERENCE.md` and `README.md` over time.
+- **Requirements**:
+  1. Create `scripts/check-docs.mjs` (wired to `"docs:check": "node scripts/check-docs.mjs"` in `package.json`) supporting `--json`.
+  2. Verify every script in root `package.json` and every documented relative file link in `README.md` / `COMMAND_REFERENCE.md` exists and is not stale.
+  3. Fix any missing script documentation or broken local markdown links uncovered, and exit `0` when clean.
+- **Invariants**:
+  - Read-only check; zero modifications to source files at runtime.
+- **Verification**:
+  - `npm run docs:check -- --json`
+
+---
+
+### [ ] T50 — Full release-readiness verification & `TEST_REPORT.md` / `CHANGELOG.md` sync
+- **Workspace**: `scripts/`, root
+- **Priority**: P0 | **Depends On**: `T20`, `T46`, `T48`, `T49` | **Parallel Group**: `L2`
+- **Target Files**:
+  - `TEST_REPORT.md`
+  - `CHANGELOG.md`
+  - `scripts/verify-all.mjs`
+- **Current Gap**:
+  - `TEST_REPORT.md` and `CHANGELOG.md` still reflect the pre-backlog baseline and need to be updated with verified post-Wave-2 test counts, bundle sizes, and release notes.
+- **Requirements**:
+  1. Run `npm run verify:agent -- --skip-e2e --json` and `npm run docs:check -- --json` after all prior tasks pass.
+  2. Update `TEST_REPORT.md` with the exact observed Vitest suite/test counts, Studio chunk metrics, and `verify:agent` stage timings (noting Playwright status honestly if Chromium OS libs are absent).
+  3. Update `CHANGELOG.md` summarizing the completed engineering waves (`T01`–`T50` completed items) without fabricating any unexecuted check.
+- **Invariants**:
+  - Every number and status in `TEST_REPORT.md` and `CHANGELOG.md` matches observed tool output.
+- **Verification**:
+  - `npm run verify:agent -- --skip-e2e --json`
+  - `npm run docs:check -- --json`
 
 ---
 
