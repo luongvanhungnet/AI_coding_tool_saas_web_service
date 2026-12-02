@@ -177,7 +177,7 @@ export function generateFullStackBundle(rawProject: Project): Record<string, str
     base['.env.example'] += '\n# Public origin for product canonical URLs and sitemap\nSITE_URL=\n';
   }
   base['server/security.mjs'] = buildServerSecurityModule();
-  base['.env.example'] += '\n# Production storefront security\nSTORE_ADMIN_EMAIL=\nSTORE_ADMIN_PASSWORD=\n# NODE_ENV=production\n# STOREFRONT_ORIGIN=https://shop.example\n# TRUST_PROXY_LOOPBACK=false\n';
+  base['.env.example'] += '\n# Production storefront security & structured logging\nSTORE_ADMIN_EMAIL=\nSTORE_ADMIN_PASSWORD=\n# NODE_ENV=production\n# STOREFRONT_ORIGIN=https://shop.example\n# TRUST_PROXY_LOOPBACK=false\n# LOG_LEVEL=info\n';
   base['server/vnpay.mjs'] = generateVnpayPaymentModule();
   base['.env.example'] += '\n# VNPay Hosted Checkout (optional, VND stores only)\nVNPAY_TMN_CODE=\nVNPAY_HASH_SECRET=\nVNPAY_PAYMENT_URL=https://sandbox.vnpayment.vn/paymentv2/vpcpay.html\nVNPAY_RETURN_URL=http://127.0.0.1:4000/api/payments/vnpay/return\n';
   base['.gitignore'] = 'node_modules/\ndist/\n.env\n.env.*\n!.env.example\nserver/.server-secret\nserver/*.sqlite*\nbackups/\n';
@@ -366,6 +366,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import {
+  REQUEST_ID_HEADER,
+  resolveRequestId,
+  buildFastifyLoggerOptions,
+  checkDatabaseReadiness,
   isProductionEnv,
   resolveBodyLimit,
   loadAuthSecret,
@@ -440,7 +444,9 @@ function fromMinorUnits(minor) {
 
 const AUTH_SECRET = loadAuthSecret({ secretFile });
 const app = Fastify({
-  logger: false,
+  logger: buildFastifyLoggerOptions({ env: process.env }),
+  requestIdHeader: false,
+  genReqId: (req) => resolveRequestId(req.headers?.[REQUEST_ID_HEADER]),
   bodyLimit: resolveBodyLimit(),
   trustProxy: process.env.TRUST_PROXY_LOOPBACK === 'true' ? 'loopback' : false,
 });
@@ -454,8 +460,12 @@ function verifyToken(header) {
   return user && isProductionEnv() && String(user.id).startsWith('usr_demo_') ? null : user;
 }
 
-app.setErrorHandler((error, _req, reply) => {
+app.setErrorHandler((error, req, reply) => {
+  reply.header(REQUEST_ID_HEADER, req.id);
   const status = error.statusCode >= 400 ? error.statusCode : 500;
+  if (status >= 500) {
+    req.log.error({ err: error, statusCode: status }, 'request failed');
+  }
   const message = status === 413 ? 'Payload too large.' : status >= 500 ? 'Internal server error.' : 'Invalid request.';
   return reply.status(status).send({ ok: false, error: message });
 });
@@ -568,6 +578,7 @@ const salesService = createSalesService({
   logAudit,
 });
 app.addHook('onRequest', async (req, reply) => {
+  reply.header(REQUEST_ID_HEADER, req.id);
   const isSensitive = req.url.startsWith('/api/');
   if (/^\\/(?:api|admin|account|cart)(?:\\/|$)/.test(req.url)) reply.header('X-Robots-Tag', 'noindex');
   const secHeaders = buildSecurityHeaders({
@@ -593,7 +604,8 @@ app.addHook('onRequest', async (req, reply) => {
     reply.header('Access-Control-Allow-Origin', originEval.corsOrigin);
     reply.header('Vary', 'Origin');
     reply.header('Access-Control-Allow-Credentials', 'true');
-    reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Cart-Session, Idempotency-Key');
+    reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Cart-Session, Idempotency-Key, X-Request-Id');
+    reply.header('Access-Control-Expose-Headers', 'X-Request-Id');
     reply.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
   }
 
@@ -612,11 +624,20 @@ app.addHook('onRequest', async (req, reply) => {
   }
 });
 
+app.addHook('onSend', async (req, reply, payload) => {
+  reply.header(REQUEST_ID_HEADER, req.id);
+  return payload;
+});
+
 registerSalesRoutes(app, { salesService, requireAdmin });
 ensurePaymentsSchema(db);
 registerVnpayRoutes(app, { db, distDir, getVnpayConfig: () => vnpayConfig, getColItem, upsertCol, logAudit, salesService });
 
 app.get('/api/health', async () => ({ ok: true, service: 'templateforge-fullstack-store' }));
+app.get('/api/health/ready', async (_req, reply) => {
+  const readiness = checkDatabaseReadiness(db);
+  return reply.status(readiness.statusCode).send(readiness.body);
+});
 ${hasEcommerceSupport ? `
 const supportChat = createSupportChatService({ docsDir: path.join(__dirname, 'support-docs') });
 app.post('/api/support-chat', { bodyLimit: 8192 }, async (req, reply) => {
@@ -1227,8 +1248,9 @@ app.setNotFoundHandler((req, reply) => {
 });
 
 const port = Number(process.env.PORT || 4000);
-await app.listen({ port, host: process.env.HOST || '127.0.0.1' });
-console.log(\`Full-stack server listening on http://\${process.env.HOST || '127.0.0.1'}:\${port}\`);
+const host = process.env.HOST || '127.0.0.1';
+await app.listen({ port, host });
+app.log.info({ host, port, migrationsApplied: migrationResult.totalApplied }, 'Full-stack server listening');
 `;
 
   base['API_DOCS.md'] = `# Full-Stack E-Commerce REST API Reference — ${project.name}
@@ -1240,7 +1262,8 @@ npm run start:fullstack
 \`\`\`
 
 ## Endpoints
-- \`GET /api/health\` — Health status
+- \`GET /api/health\` — Liveness status
+- \`GET /api/health/ready\` — Readiness probe (verifies SQLite \`SELECT 1\` and applied migrations count; returns HTTP \`503\` if DB is unavailable)
 - \`GET /api/bootstrap\` — Hydrates products, coupons, reviews, and user orders
 - \`GET /api/products\` / \`GET /api/products/:id\`
 - \`POST /api/admin/products\` / \`PATCH /api/admin/products/:id\` / \`DELETE /api/admin/products/:id\` (Admin)

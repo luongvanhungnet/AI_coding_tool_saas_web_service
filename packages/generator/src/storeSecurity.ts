@@ -81,6 +81,36 @@ export const STORE_SECURITY_HEADERS: Record<string, string> = {
   'Cross-Origin-Opener-Policy': 'same-origin',
 };
 
+export const REQUEST_ID_HEADER = 'x-request-id';
+
+export const STORE_LOG_REDACT_PATHS = [
+  'req.headers.authorization',
+  'req.headers.cookie',
+  'req.headers["x-api-key"]',
+  'res.headers["set-cookie"]',
+  'password',
+  '*.password',
+  '*.*.password',
+  'apiKey',
+  '*.apiKey',
+  '*.*.apiKey',
+  'vnp_SecureHash',
+  '*.vnp_SecureHash',
+  '*.*.vnp_SecureHash',
+  'authorization',
+  '*.authorization',
+  'cookie',
+  '*.cookie',
+  'token',
+  '*.token',
+  'secret',
+  '*.secret',
+  'hash',
+  '*.hash',
+  'salt',
+  '*.salt',
+] as const;
+
 const SECURITY_MODULE_BODY = String.raw`
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const PUBLIC_READ_SET = new Set(PUBLIC_READ_COLLECTIONS);
@@ -94,6 +124,150 @@ const WEAK_ADMIN_PASSWORDS = new Set([
 ]);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
+const SAFE_REQUEST_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const ALLOWED_LOG_LEVELS = new Set(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']);
+const SENSITIVE_QUERY_KEY_RE =
+  /(?:password|passwd|pwd|secret|token|apikey|api[_-]?key|authorization|cookie|securehash|signature|email|phone|address|salt|hash)/i;
+const SENSITIVE_VALUE_RE = /(?:^bearer\s+|^sk-[a-zA-Z0-9_-]{6,}|[^\s@]+@[^\s@]+\.[^\s@]+)/i;
+
+export function resolveRequestId(headerValue, generate = () => crypto.randomUUID()) {
+  const raw = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (SAFE_REQUEST_ID_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return generate();
+}
+
+export function resolveLogLevel(env = process.env) {
+  const raw = String(env?.LOG_LEVEL || '').trim().toLowerCase();
+  if (ALLOWED_LOG_LEVELS.has(raw)) return raw;
+  return 'info';
+}
+
+export function sanitizeUrlForLog(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return '/';
+  const qIndex = rawUrl.indexOf('?');
+  if (qIndex === -1) return rawUrl;
+  const pathname = rawUrl.slice(0, qIndex);
+  const queryStr = rawUrl.slice(qIndex + 1);
+  if (!queryStr) return pathname;
+  const sanitizedParts = [];
+  for (const part of queryStr.split('&')) {
+    if (!part) continue;
+    const eqIndex = part.indexOf('=');
+    if (eqIndex === -1) {
+      sanitizedParts.push(part);
+      continue;
+    }
+    const rawKey = part.slice(0, eqIndex);
+    const rawVal = part.slice(eqIndex + 1);
+    let decodedKey = rawKey;
+    let decodedVal = rawVal;
+    try {
+      decodedKey = decodeURIComponent(rawKey);
+    } catch {
+      decodedKey = rawKey;
+    }
+    try {
+      decodedVal = decodeURIComponent(rawVal.replace(/\+/g, ' '));
+    } catch {
+      decodedVal = rawVal;
+    }
+    if (SENSITIVE_QUERY_KEY_RE.test(decodedKey) || SENSITIVE_VALUE_RE.test(decodedVal)) {
+      sanitizedParts.push(rawKey + '=[REDACTED]');
+    } else {
+      sanitizedParts.push(part);
+    }
+  }
+  return sanitizedParts.length > 0 ? pathname + '?' + sanitizedParts.join('&') : pathname;
+}
+
+function sanitizeErrorMessage(rawMessage) {
+  if (typeof rawMessage !== 'string' || !rawMessage) return 'Error';
+  return rawMessage
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{6,}\b/g, '[REDACTED]')
+    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, '[REDACTED]')
+    .replace(/(password|apiKey|vnp_SecureHash|authorization|cookie|secret|token)\s*[:=]\s*[^\s,&;]+/gi, '$1=[REDACTED]')
+    .slice(0, 256);
+}
+
+export function buildFastifyLoggerOptions({ env = process.env, level, stream } = {}) {
+  const resolvedLevel =
+    typeof level === 'string' && ALLOWED_LOG_LEVELS.has(level.trim().toLowerCase())
+      ? level.trim().toLowerCase()
+      : resolveLogLevel(env);
+
+  const options = {
+    level: resolvedLevel,
+    redact: {
+      paths: [...STORE_LOG_REDACT_PATHS],
+      censor: '[REDACTED]',
+    },
+    serializers: {
+      req(request) {
+        const headers = request?.headers && typeof request.headers === 'object' ? request.headers : {};
+        const safeHeaders = {};
+        if (headers.host !== undefined) safeHeaders.host = headers.host;
+        if (request?.id !== undefined) {
+          safeHeaders[REQUEST_ID_HEADER] = request.id;
+        } else if (headers[REQUEST_ID_HEADER] !== undefined) {
+          safeHeaders[REQUEST_ID_HEADER] = resolveRequestId(headers[REQUEST_ID_HEADER], () => 'redacted');
+        }
+        if (headers.authorization !== undefined) safeHeaders.authorization = headers.authorization;
+        if (headers.cookie !== undefined) safeHeaders.cookie = headers.cookie;
+        if (headers['x-api-key'] !== undefined) safeHeaders['x-api-key'] = headers['x-api-key'];
+        return {
+          method: request?.method,
+          url: request?.url ? sanitizeUrlForLog(request.url) : undefined,
+          headers: safeHeaders,
+        };
+      },
+      res(reply) {
+        return {
+          statusCode: reply?.statusCode,
+        };
+      },
+      err(error) {
+        return {
+          type: String(error?.name || 'Error'),
+          code: error?.code ? String(error.code) : undefined,
+          statusCode: typeof error?.statusCode === 'number' ? error.statusCode : undefined,
+          message: sanitizeErrorMessage(error?.message),
+        };
+      },
+    },
+  };
+
+  if (stream) {
+    options.stream = stream;
+  }
+
+  return options;
+}
+
+export function checkDatabaseReadiness(db) {
+  if (!db || typeof db.prepare !== 'function') {
+    return { statusCode: 503, body: { ok: false, db: 'unavailable', migrationsApplied: 0 } };
+  }
+  try {
+    const probe = db.prepare('SELECT 1 AS ok').get();
+    if (!probe || Number(probe.ok) !== 1) {
+      return { statusCode: 503, body: { ok: false, db: 'unavailable', migrationsApplied: 0 } };
+    }
+    const row = db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get();
+    const migrationsApplied = Number(row?.count ?? 0);
+    if (!Number.isInteger(migrationsApplied) || migrationsApplied < 0) {
+      return { statusCode: 503, body: { ok: false, db: 'unavailable', migrationsApplied: 0 } };
+    }
+    return { statusCode: 200, body: { ok: true, db: 'ok', migrationsApplied } };
+  } catch {
+    return { statusCode: 503, body: { ok: false, db: 'unavailable', migrationsApplied: 0 } };
+  }
+}
 
 export function isProductionEnv(env = process.env) {
   return String(env?.NODE_ENV || '').trim().toLowerCase() === 'production';
@@ -766,6 +940,8 @@ export const PUBLIC_READ_COLLECTIONS = ${JSON.stringify(PUBLIC_READ_COLLECTIONS)
 export const DEDICATED_STORE_COLLECTIONS = ${JSON.stringify(DEDICATED_STORE_COLLECTIONS)};
 export const ALLOWED_ORDER_STATUSES = ${JSON.stringify(ALLOWED_ORDER_STATUSES)};
 export const STORE_SECURITY_HEADERS = ${JSON.stringify(STORE_SECURITY_HEADERS, null, 2)};
+export const REQUEST_ID_HEADER = ${JSON.stringify(REQUEST_ID_HEADER)};
+export const STORE_LOG_REDACT_PATHS = ${JSON.stringify(STORE_LOG_REDACT_PATHS, null, 2)};
 ${SECURITY_MODULE_BODY}`;
 }
 

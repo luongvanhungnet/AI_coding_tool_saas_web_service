@@ -1,10 +1,14 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
+import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import { createProjectFromCompleteTemplate } from '@templateforge/templates';
 import { generateFullStackBundle } from '../src/index.js';
@@ -634,6 +638,419 @@ describe('generated store defensive security & spam foundations', () => {
     } finally {
       await stopServer(failProc);
       await stopServer(okProc);
+      fs.rmSync(tempAppDir, { recursive: true, force: true });
+    }
+  }, 45000);
+
+  it('verifies emitted request-id validation, Pino log redaction paths, URL sanitization, and DB readiness probe (200 healthy & 503 unavailable)', async () => {
+    const project = createProjectFromCompleteTemplate('project.clothing_store', 'Logging Unit Store');
+    const files = generateFullStackBundle(project);
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-log-unit-'));
+    const memDb = new DatabaseSync(':memory:');
+
+    try {
+      const secPath = path.join(tempDir, 'server', 'security.mjs');
+      fs.mkdirSync(path.dirname(secPath), { recursive: true });
+      fs.writeFileSync(secPath, files['server/security.mjs'], 'utf8');
+
+      const sec = await import(pathToFileURL(secPath).href);
+
+      // 1. x-request-id validation (safe charset, max 64 chars)
+      expect(sec.REQUEST_ID_HEADER).toBe('x-request-id');
+      expect(sec.resolveRequestId('req_Trace-01.abc')).toBe('req_Trace-01.abc');
+      expect(sec.resolveRequestId('a'.repeat(64))).toBe('a'.repeat(64));
+
+      const overlong = sec.resolveRequestId('a'.repeat(65));
+      expect(overlong).not.toBe('a'.repeat(65));
+      expect(overlong.length).toBeLessThanOrEqual(64);
+      expect(overlong).toMatch(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
+
+      const unsafe = sec.resolveRequestId('bad id\r\nX-Injected: true');
+      expect(unsafe).not.toContain('\r');
+      expect(unsafe).not.toContain('\n');
+      expect(unsafe).not.toContain(' ');
+      expect(unsafe).toMatch(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
+
+      // 2. Redaction paths configuration includes all required paths
+      expect(sec.STORE_LOG_REDACT_PATHS).toEqual(
+        expect.arrayContaining([
+          'req.headers.authorization',
+          'req.headers.cookie',
+          '*.password',
+          '*.apiKey',
+          '*.vnp_SecureHash',
+        ]),
+      );
+
+      // 3. URL sanitization redacts vnp_SecureHash, apiKey, password, email query params
+      const sanitizedUrl = sec.sanitizeUrlForLog(
+        '/api/payments/vnpay/ipn?vnp_TxnRef=TXN123&vnp_Amount=10000&vnp_SecureHash=deadbeef0123456789&apiKey=sk-query-secret',
+      );
+      expect(sanitizedUrl).toContain('vnp_TxnRef=TXN123');
+      expect(sanitizedUrl).toContain('vnp_SecureHash=[REDACTED]');
+      expect(sanitizedUrl).toContain('apiKey=[REDACTED]');
+      expect(sanitizedUrl).not.toContain('deadbeef0123456789');
+      expect(sanitizedUrl).not.toContain('sk-query-secret');
+
+      // 4. Real Fastify Pino logger with emitted buildFastifyLoggerOptions redacts all secret paths
+      const logStream = new PassThrough();
+      const rawChunks: string[] = [];
+      logStream.on('data', (chunk) => rawChunks.push(chunk.toString('utf8')));
+
+      const app = Fastify({
+        requestIdHeader: false,
+        genReqId: (req) => sec.resolveRequestId(req.headers?.[sec.REQUEST_ID_HEADER]),
+        logger: sec.buildFastifyLoggerOptions({ env: { LOG_LEVEL: 'info' }, stream: logStream }),
+      });
+
+      app.addHook('onSend', async (req, reply, payload) => {
+        reply.header(sec.REQUEST_ID_HEADER, req.id);
+        return payload;
+      });
+
+      memDb.exec(
+        'CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL);',
+      );
+      memDb
+        .prepare('INSERT INTO schema_migrations (id, checksum, applied_at) VALUES (?, ?, ?)')
+        .run('001_init.sql', 'a'.repeat(64), '2026-01-01T00:00:00.000Z');
+      memDb
+        .prepare('INSERT INTO schema_migrations (id, checksum, applied_at) VALUES (?, ?, ?)')
+        .run('002_support.sql', 'b'.repeat(64), '2026-01-01T00:00:00.000Z');
+
+      app.get('/api/health/ready', async (_req, reply) => {
+        const readiness = sec.checkDatabaseReadiness(memDb);
+        return reply.status(readiness.statusCode).send(readiness.body);
+      });
+
+      app.post('/api/probe-redact', async (req) => {
+        req.log.info(
+          {
+            loginPayload: { password: 'MySecretPassword!99' },
+            chatPayload: { apiKey: 'sk-probe-apikey-999' },
+            vnpayPayload: { vnp_SecureHash: 'ff00aa11bb22cc33dd44ee55' },
+          },
+          'probe redaction check',
+        );
+        return { ok: true };
+      });
+
+      // Probe redaction on Fastify inject
+      const probeRes = await app.inject({
+        method: 'POST',
+        url: '/api/probe-redact?vnp_SecureHash=queryhash987654321',
+        headers: {
+          authorization: 'Bearer probe-bearer-secret-xyz',
+          cookie: 'sid=probe-cookie-secret-xyz',
+          'x-request-id': 'req-unit-probe-1',
+        },
+        payload: { ok: true },
+      });
+      expect(probeRes.statusCode).toBe(200);
+      expect(probeRes.headers['x-request-id']).toBe('req-unit-probe-1');
+
+      // Healthy /api/health/ready -> 200
+      const readyOk = await app.inject({
+        method: 'GET',
+        url: '/api/health/ready',
+        headers: { 'x-request-id': 'req-ready-ok' },
+      });
+      expect(readyOk.statusCode).toBe(200);
+      expect(readyOk.headers['x-request-id']).toBe('req-ready-ok');
+      expect(readyOk.json()).toEqual({ ok: true, db: 'ok', migrationsApplied: 2 });
+
+      // Close SQLite DB -> /api/health/ready returns 503 with no PII/credentials/error internals
+      memDb.close();
+      const readyDown = await app.inject({
+        method: 'GET',
+        url: '/api/health/ready',
+        headers: { 'x-request-id': 'req-ready-down' },
+      });
+      expect(readyDown.statusCode).toBe(503);
+      expect(readyDown.headers['x-request-id']).toBe('req-ready-down');
+      expect(readyDown.json()).toEqual({ ok: false, db: 'unavailable', migrationsApplied: 0 });
+      expect(readyDown.body).not.toMatch(/sqlite|password|secret|stack|\/tmp/i);
+
+      await app.close();
+
+      const allLogText = rawChunks.join('');
+      const logLines = allLogText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+      expect(logLines.length).toBeGreaterThanOrEqual(4);
+      const parsedLogs = logLines.map((line) => JSON.parse(line) as Record<string, any>);
+
+      // Verify structured correlation IDs and redaction markers
+      const probeLogs = parsedLogs.filter((entry) => entry.reqId === 'req-unit-probe-1');
+      expect(probeLogs.length).toBeGreaterThanOrEqual(2);
+      const probeReqLog = probeLogs.find((entry) => entry.req?.headers);
+      expect(probeReqLog?.req?.headers?.authorization).toBe('[REDACTED]');
+      expect(probeReqLog?.req?.headers?.cookie).toBe('[REDACTED]');
+      const customProbeLog = probeLogs.find((entry) => entry.msg === 'probe redaction check');
+      expect(customProbeLog?.loginPayload?.password).toBe('[REDACTED]');
+      expect(customProbeLog?.chatPayload?.apiKey).toBe('[REDACTED]');
+      expect(customProbeLog?.vnpayPayload?.vnp_SecureHash).toBe('[REDACTED]');
+
+      // Zero raw secret leakage across all captured log output
+      for (const secret of [
+        'MySecretPassword!99',
+        'sk-probe-apikey-999',
+        'ff00aa11bb22cc33dd44ee55',
+        'queryhash987654321',
+        'probe-bearer-secret-xyz',
+        'probe-cookie-secret-xyz',
+      ]) {
+        expect(allLogText).not.toContain(secret);
+      }
+    } finally {
+      try {
+        memDb.close();
+      } catch {
+        // already closed
+      }
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates/generates x-request-id, serves /api/health/ready, and leaks zero secrets in structured JSON logs across login, VNPay callback, and support-chat requests', async () => {
+    const project = createProjectFromCompleteTemplate('project.clothing_store', 'Observability Store');
+    project.theme.currency = 'VND';
+    project.theme.locale = 'vi-VN';
+    const productsCol = project.collections.find((c) => c.id === 'products');
+    if (productsCol) {
+      productsCol.seedData = productsCol.seedData.map((row) => ({ ...row, price: 250000, stock: 10 }));
+    }
+    const files = generateFullStackBundle(project);
+    const tempAppDir = writeBundleToTempDir(files, 'tf-sec-obs-');
+
+    const VNPAY_HASH_SECRET = 'vnpay-test-hash-secret-9988776655';
+    const DEEPSEEK_API_KEY = 'sk-test-deepseek-secret-44332211';
+    const AUTH_SECRET = 'auth-test-secret-key-at-least-32-chars-9999';
+    const COOKIE_SECRET = 'session_id=cookie_super_secret_value_888';
+    const CLIENT_API_KEY = 'sk-client-body-secret-776655';
+
+    // Start a local loopback mock for DeepSeek Chat Completions so /api/support-chat runs end-to-end
+    const mockDeepSeek = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    answered: true,
+                    answer: 'Free shipping applies for qualifying orders per store policy.',
+                    citationIds: ['shipping-policy'],
+                  }),
+                },
+              },
+            ],
+          }),
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => mockDeepSeek.listen(0, '127.0.0.1', () => resolve()));
+    const mockAddr = mockDeepSeek.address();
+    const mockPort = typeof mockAddr === 'object' && mockAddr ? mockAddr.port : 0;
+    const mockBaseUrl = `http://127.0.0.1:${mockPort}`;
+
+    let serverProc: ChildProcess | null = null;
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+
+    try {
+      const port = await getFreePort();
+      const baseUrl = `http://127.0.0.1:${port}`;
+      serverProc = spawn(process.execPath, ['server/index.mjs'], {
+        cwd: tempAppDir,
+        env: {
+          ...process.env,
+          PORT: String(port),
+          HOST: '127.0.0.1',
+          LOG_LEVEL: 'info',
+          AUTH_SECRET,
+          VNPAY_TMN_CODE: 'TESTTMN01',
+          VNPAY_HASH_SECRET,
+          VNPAY_PAYMENT_URL: 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html',
+          VNPAY_RETURN_URL: `${baseUrl}/api/payments/vnpay/return`,
+          DEEPSEEK_API_KEY,
+          DEEPSEEK_BASE_URL: mockBaseUrl,
+          SUPPORT_CHAT_ALLOWED_BASE_URLS: mockBaseUrl,
+        },
+        stdio: 'pipe',
+      });
+      serverProc.stdout?.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
+      serverProc.stderr?.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
+
+      const ready = await waitForServerReady(baseUrl, serverProc);
+      expect(ready).toBe(true);
+
+      // 1. GET /api/health/ready returns 200 with { ok: true, db: 'ok', migrationsApplied: <n> }
+      const readyReqId = 'req-ready-check-001';
+      const readyRes = await fetch(`${baseUrl}/api/health/ready`, {
+        headers: { 'x-request-id': readyReqId },
+      });
+      expect(readyRes.status).toBe(200);
+      expect(readyRes.headers.get('x-request-id')).toBe(readyReqId);
+      const readyJson = (await readyRes.json()) as { ok: boolean; db: string; migrationsApplied: number };
+      expect(readyJson).toEqual({ ok: true, db: 'ok', migrationsApplied: 2 });
+
+      // 2. Omitted x-request-id generates safe correlation ID; invalid x-request-id is rejected and replaced
+      const genRes = await fetch(`${baseUrl}/api/health`);
+      const generatedId = genRes.headers.get('x-request-id') || '';
+      expect(generatedId).toMatch(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
+
+      const badHeaderVal = 'invalid request id; with spaces & >64 ' + 'x'.repeat(40);
+      const sanitizedRes = await fetch(`${baseUrl}/api/health`, {
+        headers: { 'x-request-id': badHeaderVal },
+      });
+      const replacementId = sanitizedRes.headers.get('x-request-id') || '';
+      expect(replacementId).not.toBe(badHeaderVal);
+      expect(replacementId).toMatch(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
+
+      // 3. Authenticated login + /api/auth/me with Authorization & Cookie headers
+      const loginReqId = 'req-auth-login-002';
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: COOKIE_SECRET,
+          'x-request-id': loginReqId,
+        },
+        body: JSON.stringify({ email: 'admin@store.com', password: 'Admin1234!' }),
+      });
+      expect(loginRes.status).toBe(200);
+      expect(loginRes.headers.get('x-request-id')).toBe(loginReqId);
+      const loginData = (await loginRes.json()) as { ok: boolean; token: string };
+      expect(loginData.ok).toBe(true);
+      const authToken = loginData.token;
+
+      const meReqId = 'req-auth-me-003';
+      const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          Cookie: COOKIE_SECRET,
+          'x-request-id': meReqId,
+        },
+      });
+      expect(meRes.status).toBe(200);
+      expect(meRes.headers.get('x-request-id')).toBe(meReqId);
+
+      // 4. VNPay callback (IPN + return) with real HMAC-SHA512 vnp_SecureHash
+      const vnpParams: Record<string, string> = {
+        vnp_Amount: '25000000',
+        vnp_BankCode: 'NCB',
+        vnp_ResponseCode: '00',
+        vnp_TmnCode: 'TESTTMN01',
+        vnp_TransactionNo: '14001234',
+        vnp_TransactionStatus: '00',
+        vnp_TxnRef: 'VNP_OBS_TXN_001',
+      };
+      const signData = Object.keys(vnpParams)
+        .sort()
+        .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(vnpParams[k]).replace(/%20/g, '+')}`)
+        .join('&');
+      const vnpSecureHash = crypto
+        .createHmac('sha512', VNPAY_HASH_SECRET)
+        .update(Buffer.from(signData, 'utf8'))
+        .digest('hex');
+
+      const vnpIpnReqId = 'req-vnpay-ipn-004';
+      const vnpIpnRes = await fetch(
+        `${baseUrl}/api/payments/vnpay/ipn?${signData}&vnp_SecureHash=${vnpSecureHash}`,
+        { headers: { 'x-request-id': vnpIpnReqId } },
+      );
+      expect(vnpIpnRes.status).toBe(200);
+      expect(vnpIpnRes.headers.get('x-request-id')).toBe(vnpIpnReqId);
+
+      const vnpReturnReqId = 'req-vnpay-return-005';
+      const vnpReturnRes = await fetch(
+        `${baseUrl}/api/payments/vnpay/return?${signData}&vnp_SecureHash=${vnpSecureHash}&format=json`,
+        { headers: { 'x-request-id': vnpReturnReqId } },
+      );
+      expect(vnpReturnRes.status).toBe(200);
+      expect(vnpReturnRes.headers.get('x-request-id')).toBe(vnpReturnReqId);
+
+      // 5. Support-chat request with Authorization, Cookie, and apiKey in payload
+      const chatReqId = 'req-support-chat-006';
+      const chatRes = await fetch(`${baseUrl}/api/support-chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          Cookie: COOKIE_SECRET,
+          'x-request-id': chatReqId,
+        },
+        body: JSON.stringify({
+          question: 'What is the shipping policy?',
+          apiKey: CLIENT_API_KEY,
+        }),
+      });
+      expect(chatRes.status).toBe(200);
+      expect(chatRes.headers.get('x-request-id')).toBe(chatReqId);
+
+      await stopServer(serverProc);
+      serverProc = null;
+
+      // Inspect captured structured JSON log output
+      const stdoutText = stdoutChunks.join('');
+      const stderrText = stderrChunks.join('');
+      const combinedLogs = `${stdoutText}\n${stderrText}`;
+      const jsonLines = stdoutText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      expect(jsonLines.length).toBeGreaterThanOrEqual(12);
+
+      // Every stdout line must be valid structured JSON
+      const parsedEntries = jsonLines.map((line) => JSON.parse(line) as Record<string, any>);
+
+      // Every request correlation ID must appear in structured logs
+      for (const expectedId of [
+        readyReqId,
+        generatedId,
+        replacementId,
+        loginReqId,
+        meReqId,
+        vnpIpnReqId,
+        vnpReturnReqId,
+        chatReqId,
+      ]) {
+        expect(parsedEntries.some((entry) => entry.reqId === expectedId)).toBe(true);
+      }
+
+      // Verify redacted markers are present for Authorization, Cookie, and vnp_SecureHash
+      const meIncoming = parsedEntries.find((e) => e.reqId === meReqId && e.req?.headers);
+      expect(meIncoming?.req?.headers?.authorization).toBe('[REDACTED]');
+      expect(meIncoming?.req?.headers?.cookie).toBe('[REDACTED]');
+
+      const vnpIncoming = parsedEntries.find((e) => e.reqId === vnpIpnReqId && e.req?.url);
+      expect(vnpIncoming?.req?.url).toContain('vnp_SecureHash=[REDACTED]');
+
+      // Assert zero leakage of any secret, credential, invalid request-id, or PII
+      for (const forbidden of [
+        'Admin1234!',
+        authToken,
+        COOKIE_SECRET,
+        'cookie_super_secret_value_888',
+        VNPAY_HASH_SECRET,
+        vnpSecureHash,
+        DEEPSEEK_API_KEY,
+        CLIENT_API_KEY,
+        AUTH_SECRET,
+        'admin@store.com',
+        badHeaderVal,
+      ]) {
+        expect(combinedLogs).not.toContain(forbidden);
+      }
+    } finally {
+      await stopServer(serverProc);
+      await new Promise<void>((resolve) => mockDeepSeek.close(() => resolve()));
       fs.rmSync(tempAppDir, { recursive: true, force: true });
     }
   }, 45000);
