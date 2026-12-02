@@ -57,7 +57,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T22` | History manager snapshot compaction & bounded stack cap | `packages/core` | P1 | — | `G` | commit b47e718, 30 core / 221 total |
 | [x] | `T23` | Security validator hardening (`assertSafeObject`, `sanitizeCsvCell`, `isSafeUrl`) | `packages/core` | P0 | — | `G` | commit 25287c6, 35 core / 226 total |
 | [x] | `T24` | Template lockfile integrity verifier (`verifyTemplateLock`) | `packages/core` | P1 | `T05` | `G2` | commit 665cd8d, 41 core / 232 total |
-| [ ] | `T25` | Commerce coupon redemption caps, min-subtotal & CSV export hardening | `packages/core` | P1 | `T08` | `G2` |
+| [x] | `T25` | Commerce coupon redemption caps, min-subtotal & CSV export hardening | `packages/core` | P1 | `T08` | `G2` | commit 83d492e, 15 sales / 56 core+sales / 236 total |
 | [ ] | `T26` | AES-256-GCM key rotation & tamper/wrong-key error handling | `apps/server` | P1 | `T01` | `H` |
 | [ ] | `T27` | Relevant-template retriever determinism, alias boost & budget cap | `packages/core` | P1 | `T02` | `H` |
 | [ ] | `T28` | Project audit oscillation & no-op repair loop detection | `apps/server`, `packages/core` | P1 | `T04` | `H2` |
@@ -638,7 +638,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T25 — Commerce coupon redemption caps, min-subtotal & CSV export hardening
+### [x] T25 — Commerce coupon redemption caps, min-subtotal & CSV export hardening — commit 83d492e, 15 sales / 56 core+sales / 236 total pass
 - **Workspace**: `packages/core`
 - **Priority**: P1 | **Depends On**: `T08` | **Parallel Group**: `G2`
 - **Target Files**:
