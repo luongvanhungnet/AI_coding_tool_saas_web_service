@@ -59,6 +59,115 @@ export function exportCommandTxt(project: Project): string {
   return projectToCommandText(stripSecrets(project));
 }
 
+function buildServerMigrationsModule(): string {
+  return `import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export function computeMigrationChecksum(sql) {
+  return crypto.createHash('sha256').update(String(sql), 'utf8').digest('hex');
+}
+
+export function listMigrationFiles(migrationsDir) {
+  if (!migrationsDir || !fs.existsSync(migrationsDir) || !fs.statSync(migrationsDir).isDirectory()) {
+    throw new Error(\`Migrations directory not found: \${migrationsDir}\`);
+  }
+  return fs
+    .readdirSync(migrationsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.sql'))
+    .map((entry) => entry.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .map((id) => ({ id, filePath: path.join(migrationsDir, id) }));
+}
+
+export function ensureMigrationsTable(db) {
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+  db.exec(\`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY,
+      checksum TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  \`);
+}
+
+export function getAppliedMigrations(db) {
+  ensureMigrationsTable(db);
+  return db.prepare('SELECT id, checksum, applied_at FROM schema_migrations ORDER BY id ASC').all();
+}
+
+export function runMigrations({ db, migrationsDir, now = () => new Date().toISOString() }) {
+  if (!db) {
+    throw new Error('Database handle is required to run migrations.');
+  }
+  ensureMigrationsTable(db);
+
+  const files = listMigrationFiles(migrationsDir);
+  const existingRows = db
+    .prepare('SELECT id, checksum, applied_at FROM schema_migrations ORDER BY id ASC')
+    .all();
+  const appliedMap = new Map(existingRows.map((row) => [String(row.id), row]));
+
+  const loaded = files.map(({ id, filePath }) => {
+    const sql = fs.readFileSync(filePath, 'utf8');
+    const checksum = computeMigrationChecksum(sql);
+    return { id, filePath, sql, checksum };
+  });
+
+  for (const item of loaded) {
+    const existing = appliedMap.get(item.id);
+    if (existing && String(existing.checksum) !== item.checksum) {
+      throw new Error(
+        \`Migration checksum mismatch for "\${item.id}": expected \${existing.checksum}, got \${item.checksum}. Refusing to start.\`,
+      );
+    }
+  }
+
+  const insertStmt = db.prepare(
+    'INSERT INTO schema_migrations (id, checksum, applied_at) VALUES (?, ?, ?)',
+  );
+  const applied = [];
+  const skipped = [];
+
+  for (const item of loaded) {
+    if (appliedMap.has(item.id)) {
+      skipped.push(item.id);
+      continue;
+    }
+
+    let inTx = false;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      inTx = true;
+      db.exec(item.sql);
+      const appliedAt = String(now());
+      insertStmt.run(item.id, item.checksum, appliedAt);
+      db.exec('COMMIT');
+      inTx = false;
+      applied.push(item.id);
+      appliedMap.set(item.id, { id: item.id, checksum: item.checksum, applied_at: appliedAt });
+    } catch (err) {
+      if (inTx) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore rollback error
+        }
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(\`Failed to apply migration "\${item.id}": \${detail}\`, { cause: err });
+    }
+  }
+
+  return {
+    applied,
+    skipped,
+    totalApplied: appliedMap.size,
+  };
+}
+`;
+}
+
 export function generateFullStackBundle(rawProject: Project): Record<string, string> {
   const project = stripSecrets(rawProject);
   const hasSeo = hasEcommerceProductCatalog(project);
@@ -84,6 +193,7 @@ export function generateFullStackBundle(rawProject: Project): Record<string, str
     pkg.scripts = {
       ...pkg.scripts,
       'dev:api': 'node server/index.mjs',
+      migrate: 'node server/index.mjs --migrate-only',
       'start:fullstack': 'npm run build && node server/index.mjs',
     };
     pkg.dependencies.fastify = '^5.2.1';
@@ -100,7 +210,7 @@ export function generateFullStackBundle(rawProject: Project): Record<string, str
       name: `${project.id}-server`,
       version: '1.0.0',
       type: 'module',
-      scripts: { start: 'node index.mjs' },
+      scripts: { start: 'node index.mjs', migrate: 'node index.mjs --migrate-only' },
       dependencies: { fastify: '^5.2.1' },
     },
     null,
@@ -248,6 +358,7 @@ export const COMMERCE_ENDPOINTS = [
   base['frontend/README.md'] = `# Frontend Structure\n\nThe React + TypeScript + Vite frontend source is located in \`../src/\` and builds into \`../dist/\`.\n`;
 
   base['server/sales.mjs'] = GENERATED_SALES_SERVER_MJS;
+  base['server/migrations.mjs'] = buildServerMigrationsModule();
 
   base['server/index.mjs'] = `import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -282,6 +393,7 @@ import {
 } from './security.mjs';
 
 import { DatabaseSync } from 'node:sqlite';
+import { runMigrations } from './migrations.mjs';
 ${hasSeo ? "import { registerStoreSeo } from './seo.mjs';" : ''}
 import {
   createPendingVnpayPayment, ensurePaymentsSchema, getPendingVnpayCheckoutPayload,
@@ -295,6 +407,22 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
 const envPath = path.join(appRoot, '.env');
 if (fs.existsSync(envPath)) process.loadEnvFile(envPath);
+const migrateOnly = process.argv.includes('--migrate-only');
+const migrationsDir = path.join(appRoot, 'backend', 'database', 'migrations');
+const db = new DatabaseSync(path.join(__dirname, 'app-data.sqlite'));
+let migrationResult;
+try {
+  migrationResult = runMigrations({ db, migrationsDir });
+} catch (err) {
+  try { db.close(); } catch {}
+  throw err;
+}
+if (migrateOnly) {
+  db.close();
+  console.log(\`Migrations complete: applied=\${migrationResult.applied.length}, skipped=\${migrationResult.skipped.length}, total=\${migrationResult.totalApplied}\`);
+  process.exit(0);
+}
+
 const projectFile = path.join(appRoot, 'project.json');
 const paymentProject = JSON.parse(fs.readFileSync(projectFile, 'utf8'));
 const vnpayConfig = readVnpayConfig(process.env, paymentProject);
@@ -316,48 +444,6 @@ const app = Fastify({
   bodyLimit: resolveBodyLimit(),
   trustProxy: process.env.TRUST_PROXY_LOOPBACK === 'true' ? 'loopback' : false,
 });
-const db = new DatabaseSync(path.join(__dirname, 'app-data.sqlite'));
-
-db.exec(\`
-  PRAGMA journal_mode = WAL;
-  PRAGMA busy_timeout = 5000;
-  CREATE TABLE IF NOT EXISTS records (
-    collection_id TEXT NOT NULL,
-    id TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (collection_id, id)
-  );
-  CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
-    role TEXT NOT NULL DEFAULT 'user',
-    salt TEXT NOT NULL,
-    hash TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS carts (
-    session_id TEXT NOT NULL,
-    item_id TEXT NOT NULL,
-    product_id TEXT NOT NULL,
-    quantity INTEGER NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (session_id, item_id)
-  );
-  CREATE TABLE IF NOT EXISTS idempotency_keys (
-    key TEXT PRIMARY KEY,
-    order_id TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS audit_logs (
-    id TEXT PRIMARY KEY,
-    actor_email TEXT NOT NULL,
-    action TEXT NOT NULL,
-    target_id TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
-\`);
 
 const sessionManager = createSessionManager({ db, secret: AUTH_SECRET });
 const rateLimiter = createRateLimiter();
