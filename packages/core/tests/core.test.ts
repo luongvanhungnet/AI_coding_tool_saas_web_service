@@ -7,6 +7,7 @@ import {
   TemplateRegistry,
   UnsafeExpressionError,
   applyCommands,
+  assertSafeObject,
   buildAiUserPrompt,
   canRedoHistory,
   canUndoHistory,
@@ -17,6 +18,7 @@ import {
   createHistoryState,
   DataEngine,
   DEFAULT_HISTORY_MAX_ENTRIES,
+  DEFAULT_SAFE_OBJECT_MAX_DEPTH,
   evaluateCondition,
   executeActionSteps,
   formatCommandMarkdown,
@@ -1560,5 +1562,217 @@ describe('packages/core — HistoryManager snapshot compaction & bounded stack c
     expect(canUndoHistory(cleared)).toBe(false);
     expect(canRedoHistory(cleared)).toBe(false);
     expect(cleared.present.name).toBe('H2');
+  });
+});
+
+describe('packages/core — security validator hardening (T23)', () => {
+  it('assertSafeObject recursively rejects forbidden prototype keys across nested objects, arrays, and null-prototype records', () => {
+    // Safe nested structure and shared DAG reference pass
+    const sharedLeaf = { id: 'leaf', tags: ['a', 'b'] };
+    expect(() =>
+      assertSafeObject({
+        pages: [{ id: 'p1', nested: [sharedLeaf, { extra: sharedLeaf }] }],
+        nullProto: Object.assign(Object.create(null), { safe: 123 }),
+      }),
+    ).not.toThrow();
+
+    // __proto__, constructor, and prototype rejected at every nesting level (objects & arrays)
+    const protoInArray = JSON.parse('{"pages": [{"items": [{"__proto__": {"isAdmin": true}}]}]}');
+    expect(() => assertSafeObject(protoInArray)).toThrow(/Forbidden prototype key "__proto__"/);
+
+    const constructorInMatrix = { matrix: [[{ deep: { constructor: { prototype: { polluted: true } } } }]] };
+    expect(() => assertSafeObject(constructorInMatrix)).toThrow(/Forbidden prototype key "constructor"/);
+
+    const prototypeInArray = { list: [{ prototype: { evil: true } }] };
+    expect(() => assertSafeObject(prototypeInArray)).toThrow(/Forbidden prototype key "prototype"/);
+
+    // Non-enumerable forbidden key on plain object and null-prototype object
+    const nonEnumObj: Record<string, unknown> = { ok: true };
+    Object.defineProperty(nonEnumObj, 'prototype', { value: { p: 1 }, enumerable: false });
+    expect(() => assertSafeObject({ wrapper: [nonEnumObj] })).toThrow(/Forbidden prototype key "prototype"/);
+
+    const nullProtoBad = Object.create(null) as Record<string, unknown>;
+    nullProtoBad.constructor = { polluted: true };
+    expect(() => assertSafeObject({ nested: nullProtoBad })).toThrow(/Forbidden prototype key "constructor"/);
+
+    // Forbidden own key attached directly onto an Array instance
+    const poisonedArray: unknown[] = [{ ok: true }];
+    Object.defineProperty(poisonedArray, '__proto__', { value: { polluted: true }, enumerable: true });
+    expect(() => assertSafeObject({ items: poisonedArray })).toThrow(/Forbidden prototype key "__proto__"/);
+
+    // Extra non-index property on an Array holding a nested forbidden key
+    const arrayWithMeta: unknown[] & { meta?: unknown } = [1, 2];
+    arrayWithMeta.meta = JSON.parse('{"__proto__": {"polluted": true}}');
+    expect(() => assertSafeObject({ items: arrayWithMeta })).toThrow(/Forbidden prototype key "__proto__"/);
+  });
+
+  it('assertSafeObject enforces cycle and maximum depth protection without stack overflow', () => {
+    // Self-referential object cycle throws controlled circular reference error (not RangeError)
+    const cyclicObj: Record<string, unknown> = { name: 'cycle' };
+    cyclicObj.self = cyclicObj;
+    expect(() => assertSafeObject(cyclicObj)).toThrow(/Circular reference detected/);
+
+    // Cyclic array throws controlled circular reference error
+    const cyclicArr: unknown[] = [1];
+    cyclicArr.push(cyclicArr);
+    expect(() => assertSafeObject({ arr: cyclicArr })).toThrow(/Circular reference detected/);
+
+    // Excessively deep nesting exceeds default max depth
+    expect(DEFAULT_SAFE_OBJECT_MAX_DEPTH).toBe(64);
+    let deep: Record<string, unknown> = { leaf: true };
+    for (let i = 0; i < DEFAULT_SAFE_OBJECT_MAX_DEPTH + 1; i += 1) {
+      deep = { child: deep };
+    }
+    expect(() => assertSafeObject(deep)).toThrow(/Maximum object nesting depth/);
+
+    // Custom maxDepth boundary check
+    expect(() => assertSafeObject({ a: { b: { c: 1 } } }, 'root', { maxDepth: 2 })).not.toThrow();
+    expect(() => assertSafeObject({ a: { b: { c: {} } } }, 'root', { maxDepth: 2 })).toThrow(
+      /Maximum object nesting depth \(2\) exceeded at root\.a\.b\.c/,
+    );
+
+    // Wide shared DAG does not blow up exponentially and still enforces maxDepth accurately
+    let dag: Record<string, unknown> = { leaf: 1 };
+    for (let i = 0; i < 20; i += 1) {
+      dag = { left: dag, right: dag };
+    }
+    expect(() => assertSafeObject(dag)).not.toThrow();
+    expect(() => assertSafeObject(dag, 'root', { maxDepth: 10 })).toThrow(/Maximum object nesting depth/);
+  });
+
+  it('sanitizeCsvCell neutralizes leading whitespace/control formula payloads and escapes quotes and newlines', () => {
+    // Classic formula payloads
+    expect(sanitizeCsvCell('=1+1')).toBe("'=1+1");
+    expect(sanitizeCsvCell('+SUM(A1:A2)')).toBe("'+SUM(A1:A2)");
+    expect(sanitizeCsvCell('-2+3')).toBe("'-2+3");
+    expect(sanitizeCsvCell('@SUM(1,2)')).toBe('"\'@SUM(1,2)"');
+
+    // Leading whitespace and control characters before formula triggers
+    expect(sanitizeCsvCell('\t=1+1')).toBe("'\t=1+1");
+    expect(sanitizeCsvCell('\r@SUM(A1:A2)')).toBe('"\'\r@SUM(A1:A2)"');
+    expect(sanitizeCsvCell('  =1+1')).toBe("'  =1+1");
+    expect(sanitizeCsvCell('   +cmd|"/C calc"!A0')).toBe('"\'   +cmd|""/C calc""!A0"');
+    expect(sanitizeCsvCell('  -2+3')).toBe("'  -2+3");
+    expect(sanitizeCsvCell('\n=HYPERLINK("http://evil.com")')).toBe('"\'\n=HYPERLINK(""http://evil.com"")"');
+    expect(sanitizeCsvCell('\u0000=1+1')).toBe("'\u0000=1+1");
+    expect(sanitizeCsvCell('\u000b\t=1+1')).toBe("'\u000b\t=1+1");
+    expect(sanitizeCsvCell('\t-42.5')).toBe("'\t-42.5");
+    expect(sanitizeCsvCell('  -42.5')).toBe("'  -42.5");
+    expect(sanitizeCsvCell('\t')).toBe("'\t");
+    expect(sanitizeCsvCell('\r')).toBe('"\'\r"');
+    expect(sanitizeCsvCell('+12345')).toBe("'+12345");
+
+    // Embedded quotes, commas, and newlines are properly quoted and escaped
+    expect(sanitizeCsvCell('Hello, "World"')).toBe('"Hello, ""World"""');
+    expect(sanitizeCsvCell('Line 1\nLine 2')).toBe('"Line 1\nLine 2"');
+    expect(sanitizeCsvCell('Line 1\r\n"Quoted"')).toBe('"Line 1\r\n""Quoted"""');
+
+    // Safe finite numbers, plain numeric strings, empty/nullish, and normal text remain intact
+    expect(sanitizeCsvCell(-42.5)).toBe('-42.5');
+    expect(sanitizeCsvCell(0)).toBe('0');
+    expect(sanitizeCsvCell('-42.5')).toBe('-42.5');
+    expect(sanitizeCsvCell('123.45')).toBe('123.45');
+    expect(sanitizeCsvCell('Coffee')).toBe('Coffee');
+    expect(sanitizeCsvCell(null)).toBe('');
+    expect(sanitizeCsvCell(undefined)).toBe('');
+  });
+
+  it('isSafeUrl rejects control characters, obfuscated/dangerous schemes, protocol-relative, and malformed URLs while permitting safe URLs', () => {
+    // Permitted safe schemes and relative paths
+    expect(isSafeUrl('https://example.com/a.png')).toBe(true);
+    expect(isSafeUrl('https://example.com/path?x=1&y=2#section')).toBe(true);
+    expect(isSafeUrl('http://localhost:4178/dashboard')).toBe(true);
+    expect(isSafeUrl('http://127.0.0.1:3000/api/health')).toBe(true);
+    expect(isSafeUrl('mailto:support@example.com')).toBe(true);
+    expect(isSafeUrl('mailto:support@example.com?subject=Order%20Help')).toBe(true);
+    expect(isSafeUrl('MAILTO:hello@shop.vn')).toBe(true);
+    expect(isSafeUrl('tel:+84901234567')).toBe(true);
+    expect(isSafeUrl('tel:+1-800-555-0199')).toBe(true);
+    expect(isSafeUrl('tel:(555) 123-4567')).toBe(true);
+    expect(isSafeUrl('/')).toBe(true);
+    expect(isSafeUrl('/products/123')).toBe(true);
+    expect(isSafeUrl('/demo-media/hero.png')).toBe(true);
+    expect(isSafeUrl('/search?q=coffee#results')).toBe(true);
+    expect(isSafeUrl('#pricing')).toBe(true);
+    expect(isSafeUrl('assets/logo.png')).toBe(true);
+    expect(isSafeUrl('./assets/logo.png')).toBe(true);
+    expect(isSafeUrl('data:image/png;base64,AAAA')).toBe(true);
+    expect(isSafeUrl('')).toBe(true);
+
+    // Rejected dangerous and obfuscated schemes
+    expect(isSafeUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeUrl('JAVASCRIPT:alert(1)')).toBe(false);
+    expect(isSafeUrl('  javascript:alert(1)')).toBe(false);
+    expect(isSafeUrl('java\tscript:alert(1)')).toBe(false);
+    expect(isSafeUrl('java\nscript:alert(1)')).toBe(false);
+    expect(isSafeUrl('java\rscript:alert(1)')).toBe(false);
+    expect(isSafeUrl('java\u0000script:alert(1)')).toBe(false);
+    expect(isSafeUrl('vbscript:msgbox(1)')).toBe(false);
+    expect(isSafeUrl('VB\tScript:Execute("x")')).toBe(false);
+    expect(isSafeUrl('data:text/html,<script>alert(1)</script>')).toBe(false);
+    expect(isSafeUrl('data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==')).toBe(false);
+    expect(isSafeUrl('data:image/svg+xml,<svg onload=alert(1)>')).toBe(false);
+    expect(isSafeUrl('file:///etc/passwd')).toBe(false);
+    expect(isSafeUrl('ftp://example.com/file.zip')).toBe(false);
+
+    // Rejected protocol-relative, backslash bypass, and path traversal
+    expect(isSafeUrl('//evil.com')).toBe(false);
+    expect(isSafeUrl('//evil.com/script.js')).toBe(false);
+    expect(isSafeUrl('///evil.com')).toBe(false);
+    expect(isSafeUrl('/\\evil.com')).toBe(false);
+    expect(isSafeUrl('/../../etc/passwd')).toBe(false);
+    expect(isSafeUrl('/%2e%2e/etc/passwd')).toBe(false);
+    expect(isSafeUrl('assets/..')).toBe(false);
+
+    // Rejected control characters and malformed URLs
+    expect(isSafeUrl('\u0000https://example.com')).toBe(false);
+    expect(isSafeUrl('https://example.com/a\r\nSet-Cookie: x=1')).toBe(false);
+    expect(isSafeUrl('https://example.com/a\u007fb')).toBe(false);
+    expect(isSafeUrl('https://')).toBe(false);
+    expect(isSafeUrl('https://:80')).toBe(false);
+    expect(isSafeUrl('https://[invalid')).toBe(false);
+    expect(isSafeUrl('https://example.com:99999/test')).toBe(false);
+    expect(isSafeUrl('https:///evil.com')).toBe(false);
+    expect(isSafeUrl('http:example.com')).toBe(false);
+    expect(isSafeUrl('mailto:')).toBe(false);
+    expect(isSafeUrl('mailto:not-an-email')).toBe(false);
+    expect(isSafeUrl('tel:')).toBe(false);
+    expect(isSafeUrl('tel:---')).toBe(false);
+    expect(isSafeUrl('tel:javascript:alert(1)')).toBe(false);
+  });
+
+  it('stripSecrets preserves recursive redaction of all API keys, secrets, tokens, and prototype keys', () => {
+    const payload = {
+      name: 'Store',
+      apiKey: 'sk-top',
+      deepseekApiKey: 'sk-deepseek',
+      authToken: 'tok-1',
+      nested: {
+        keystorePassword: 'kpw',
+        keyPassword: 'pw',
+        privateKey: 'priv',
+        secretKey: 'sec',
+        signingPassword: 'sign',
+        safeValue: 'visible',
+      },
+      items: [
+        { title: 'Item 1', apiKey: 'sk-item', authToken: 'tok-item' },
+        { title: 'Item 2', deep: { secretKey: 'sec-deep', keep: 42 } },
+      ],
+    };
+
+    const stripped = stripSecrets(payload);
+    expect(stripped).toEqual({
+      name: 'Store',
+      nested: { safeValue: 'visible' },
+      items: [
+        { title: 'Item 1' },
+        { title: 'Item 2', deep: { keep: 42 } },
+      ],
+    });
+    const serialized = JSON.stringify(stripped);
+    for (const secret of ['sk-top', 'sk-deepseek', 'tok-1', 'kpw', 'pw', 'priv', 'sec', 'sign', 'sk-item', 'tok-item', 'sec-deep']) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 });
