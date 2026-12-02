@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Code2,
   Database,
@@ -40,6 +40,7 @@ export const TopToolbar: React.FC = () => {
     editorMode,
     viewport,
     aiPanelOpen,
+    mobileSheet,
     dirty,
     createProject,
     openProject,
@@ -55,17 +56,73 @@ export const TopToolbar: React.FC = () => {
     setEditorMode,
     setViewport,
     setAiPanelOpen,
+    setMobileSheet,
     notify,
   } = useStudioStore();
 
   const project = history.present;
   const importInputRef = useRef<HTMLInputElement>(null);
+  const newProjectBtnRef = useRef<HTMLButtonElement>(null);
+  const exportMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const settingsBtnRef = useRef<HTMLButtonElement>(null);
+  const newModalRef = useRef<HTMLDivElement>(null);
+  const settingsModalRef = useRef<HTMLDivElement>(null);
+  const prevNewModalOpenRef = useRef(false);
+  const prevSettingsOpenRef = useRef(false);
 
   const [newModalOpen, setNewModalOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [selectedStarter, setSelectedStarter] = useState<string>('project.expense_manager');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  useEffect(() => {
+    if (newModalOpen && !prevNewModalOpenRef.current) {
+      newModalRef.current?.focus();
+    } else if (!newModalOpen && prevNewModalOpenRef.current) {
+      newProjectBtnRef.current?.focus();
+    }
+    prevNewModalOpenRef.current = newModalOpen;
+  }, [newModalOpen]);
+
+  useEffect(() => {
+    if (settingsOpen && !prevSettingsOpenRef.current) {
+      settingsModalRef.current?.focus();
+    } else if (!settingsOpen && prevSettingsOpenRef.current) {
+      settingsBtnRef.current?.focus();
+    }
+    prevSettingsOpenRef.current = settingsOpen;
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!newModalOpen && !settingsOpen && !exportMenuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (newModalOpen) {
+        event.preventDefault();
+        setNewModalOpen(false);
+      } else if (settingsOpen) {
+        event.preventDefault();
+        setSettingsOpen(false);
+      } else if (exportMenuOpen) {
+        event.preventDefault();
+        setExportMenuOpen(false);
+        exportMenuBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [newModalOpen, settingsOpen, exportMenuOpen]);
+
+  const handleToggleAi = () => {
+    const isDesktop =
+      typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true;
+    if (isDesktop) {
+      setAiPanelOpen(!aiPanelOpen);
+    } else {
+      setMobileSheet(mobileSheet === 'ai' ? 'none' : 'ai');
+    }
+  };
 
   const modes: Array<{ id: EditorMode; label: string; icon: React.ReactNode }> = [
     { id: 'design', label: 'Design', icon: <Layout size={15} /> },
@@ -125,14 +182,16 @@ export const TopToolbar: React.FC = () => {
           <button
             type="button"
             data-testid="ai-toggle-btn"
-            onClick={() => setAiPanelOpen(!aiPanelOpen)}
+            aria-label="Build with DeepSeek"
+            aria-expanded={aiPanelOpen || mobileSheet === 'ai'}
+            onClick={handleToggleAi}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition ${
-              aiPanelOpen
+              aiPanelOpen || mobileSheet === 'ai'
                 ? 'bg-violet-600 text-white'
                 : 'bg-violet-700 hover:bg-violet-600 text-white'
             }`}
           >
-            <Sparkles size={14} />
+            <Sparkles size={14} aria-hidden="true" />
             <span className="hidden sm:inline">Build with DeepSeek</span>
           </button>
 
@@ -160,8 +219,10 @@ export const TopToolbar: React.FC = () => {
           />
 
           <button
+            ref={newProjectBtnRef}
             type="button"
             data-testid="new-project-btn"
+            aria-label="New Project"
             onClick={() => {
               setNewName('');
               setNewModalOpen(true);
@@ -169,7 +230,7 @@ export const TopToolbar: React.FC = () => {
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200"
             title="New Project"
           >
-            <Plus size={14} />
+            <Plus size={14} aria-hidden="true" />
             <span className="hidden sm:inline">New</span>
           </button>
         </div>
@@ -182,6 +243,8 @@ export const TopToolbar: React.FC = () => {
                 key={m.id}
                 type="button"
                 data-testid={`mode-${m.id}`}
+                aria-label={m.label}
+                aria-pressed={editorMode === m.id}
                 onClick={() => setEditorMode(m.id)}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition ${
                   editorMode === m.id
@@ -202,6 +265,8 @@ export const TopToolbar: React.FC = () => {
                   key={vp.id}
                   type="button"
                   data-testid={`viewport-${vp.id}`}
+                  aria-label={`${vp.label} viewport`}
+                  aria-pressed={viewport === vp.id}
                   onClick={() => setViewport(vp.id)}
                   title={vp.label}
                   className={`p-1.5 rounded-md transition ${
@@ -222,32 +287,35 @@ export const TopToolbar: React.FC = () => {
           <button
             type="button"
             data-testid="undo-btn"
+            aria-label="Undo"
             disabled={history.past.length === 0}
             onClick={undo}
             title="Undo"
             className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
           >
-            <Undo2 size={15} />
+            <Undo2 size={15} aria-hidden="true" />
           </button>
           <button
             type="button"
             data-testid="redo-btn"
+            aria-label="Redo"
             disabled={history.future.length === 0}
             onClick={redo}
             title="Redo"
             className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
           >
-            <Redo2 size={15} />
+            <Redo2 size={15} aria-hidden="true" />
           </button>
 
           <button
             type="button"
             data-testid="save-btn"
+            aria-label={dirty ? 'Save snapshot (unsaved changes)' : 'Save snapshot'}
             onClick={() => void saveNow(`Manual save ${new Date().toLocaleTimeString()}`)}
             title="Save snapshot"
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200"
           >
-            <Save size={14} />
+            <Save size={14} aria-hidden="true" />
             <span className="hidden xl:inline">{dirty ? 'Save*' : 'Saved'}</span>
           </button>
 
@@ -266,28 +334,38 @@ export const TopToolbar: React.FC = () => {
           <button
             type="button"
             data-testid="import-btn"
+            aria-label="Import Project JSON"
             onClick={() => importInputRef.current?.click()}
             title="Import Project JSON"
             className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
           >
-            <Upload size={14} />
+            <Upload size={14} aria-hidden="true" />
             <span className="hidden xl:inline">Import</span>
           </button>
 
           <div className="relative">
             <button
+              ref={exportMenuBtnRef}
               type="button"
               data-testid="export-menu-btn"
+              aria-label="Export"
+              aria-haspopup="menu"
+              aria-expanded={exportMenuOpen}
               onClick={() => setExportMenuOpen((o) => !o)}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
             >
-              <Download size={14} />
+              <Download size={14} aria-hidden="true" />
               <span className="hidden sm:inline">Export</span>
             </button>
             {exportMenuOpen && (
-              <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1.5 z-50 text-xs">
+              <div
+                role="menu"
+                aria-label="Export options"
+                className="absolute right-0 mt-1.5 w-52 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1.5 z-50 text-xs"
+              >
                 <button
                   type="button"
+                  role="menuitem"
                   data-testid="export-source-zip"
                   onClick={() => void handleExportSourceZip()}
                   className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-100"
@@ -296,6 +374,7 @@ export const TopToolbar: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
                   data-testid="export-fullstack-zip"
                   onClick={() => void handleExportFullStackZip()}
                   className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-100"
@@ -304,6 +383,7 @@ export const TopToolbar: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
                   data-testid="export-project-json"
                   onClick={handleExportJson}
                   className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-100"
@@ -312,6 +392,7 @@ export const TopToolbar: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
                   data-testid="export-commands-txt"
                   onClick={handleExportTxt}
                   className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-100"
@@ -321,6 +402,7 @@ export const TopToolbar: React.FC = () => {
                 <div className="my-1 border-t border-slate-800" />
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     setExportMenuOpen(false);
                     setEditorMode('publish');
@@ -334,13 +416,15 @@ export const TopToolbar: React.FC = () => {
           </div>
 
           <button
+            ref={settingsBtnRef}
             type="button"
             data-testid="settings-btn"
+            aria-label="Project Settings & Version History"
             onClick={() => setSettingsOpen(true)}
             title="Project Settings & Version History"
             className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
           >
-            <Settings size={15} />
+            <Settings size={15} aria-hidden="true" />
           </button>
 
 
@@ -350,11 +434,21 @@ export const TopToolbar: React.FC = () => {
       {/* New Project Modal */}
       {newModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl p-5 shadow-2xl flex flex-col gap-4">
+          <div
+            ref={newModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="new-project-modal-title"
+            tabIndex={-1}
+            className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl p-5 shadow-2xl flex flex-col gap-4 outline-none"
+          >
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-white">Create New Project</h2>
+              <h2 id="new-project-modal-title" className="text-base font-bold text-white">
+                Create New Project
+              </h2>
               <button
                 type="button"
+                aria-label="Close Create New Project dialog"
                 onClick={() => setNewModalOpen(false)}
                 className="text-slate-400 hover:text-white text-sm"
               >
@@ -434,11 +528,21 @@ export const TopToolbar: React.FC = () => {
       {/* Project Settings & Version History Modal */}
       {settingsOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl p-5 shadow-2xl flex flex-col gap-4 max-h-[85vh] overflow-y-auto">
+          <div
+            ref={settingsModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="project-settings-modal-title"
+            tabIndex={-1}
+            className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl p-5 shadow-2xl flex flex-col gap-4 max-h-[85vh] overflow-y-auto outline-none"
+          >
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-white">Project Settings & History</h2>
+              <h2 id="project-settings-modal-title" className="text-base font-bold text-white">
+                Project Settings & History
+              </h2>
               <button
                 type="button"
+                aria-label="Close Project Settings dialog"
                 onClick={() => setSettingsOpen(false)}
                 className="text-slate-400 hover:text-white text-sm"
               >

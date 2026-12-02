@@ -54,11 +54,12 @@ const DraggableTemplateItem: React.FC<{
       <button
         type="button"
         data-testid={`add-tpl-${manifest.id}`}
+        aria-label={`Add ${manifest.name}`}
         onClick={() => onAdd(manifest.id)}
         title={`Tap to add ${manifest.name}`}
         className="p-1.5 rounded-md bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white shrink-0"
       >
-        <Plus size={13} />
+        <Plus size={13} aria-hidden="true" />
       </button>
     </div>
   );
@@ -179,6 +180,7 @@ export const LeftSidebar: React.FC<{ onAfterAdd?: () => void }> = ({ onAfterAdd 
             </div>
             <button
               type="button"
+              aria-label={`Remove ${manifest?.name || comp.templateId}`}
               onClick={(ev) => {
                 ev.stopPropagation();
                 dispatchCommands([{ operation: 'REMOVE_TEMPLATE', componentId: id }]);
@@ -186,7 +188,7 @@ export const LeftSidebar: React.FC<{ onAfterAdd?: () => void }> = ({ onAfterAdd 
               className="opacity-70 hover:opacity-100 p-0.5"
               title="Remove"
             >
-              <Trash2 size={12} />
+              <Trash2 size={12} aria-hidden="true" />
             </button>
           </div>
           {comp.childIds.length > 0 && renderTreeNodes(comp.childIds, depth + 1)}
@@ -314,6 +316,7 @@ export const LeftSidebar: React.FC<{ onAfterAdd?: () => void }> = ({ onAfterAdd 
                     {project.pages.length > 1 && (
                       <button
                         type="button"
+                        aria-label={`Remove page ${p.name}`}
                         onClick={(ev) => {
                           ev.stopPropagation();
                           dispatchCommands([{ operation: 'REMOVE_PAGE', page: p.id }]);
@@ -321,7 +324,7 @@ export const LeftSidebar: React.FC<{ onAfterAdd?: () => void }> = ({ onAfterAdd 
                         className="text-slate-400 hover:text-red-400"
                         title="Remove page"
                       >
-                        <Trash2 size={13} />
+                        <Trash2 size={13} aria-hidden="true" />
                       </button>
                     )}
                   </div>

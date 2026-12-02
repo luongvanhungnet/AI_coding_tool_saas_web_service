@@ -139,6 +139,17 @@ npm run test:e2e
 
 Playwright starts the Studio editor automatically when it is unavailable on port `5173`. Previous results are recorded in the [test report](./TEST_REPORT.md).
 
+### Headless browser on Linux servers (no sudo, no desktop)
+
+On a bare Ubuntu/Debian server the Playwright Chromium build often fails to launch (missing `libatk`, no fonts). Run the idempotent, root-free setup once:
+
+```sh
+bash scripts/setup-linux-browser.sh
+```
+
+It installs Microsoft Edge, any missing shared libraries (via `apt-get download`) and fonts under `~/.local/{edge,edge-libs,edge-fonts}`, skipping anything that already works. [playwright.config.ts](./playwright.config.ts) picks the browser in this order: `PLAYWRIGHT_BROWSER_PATH`, the user-local Edge, `/opt/microsoft/msedge/msedge`, Windows Edge, then Playwright's bundled Chromium. The library and font environment is applied only when those local directories exist, so Windows and macOS are unaffected. Limitation: the script supports Linux x86_64 only.
+
+
 ## Documentation
 
 - [Architecture](./ARCHITECTURE.md) and [implementation checklist](./TASK.md)

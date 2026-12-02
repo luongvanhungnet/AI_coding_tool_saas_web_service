@@ -471,6 +471,7 @@ export const StoreManagementPanel: React.FC = () => {
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
+                              aria-label={`Decrease stock for ${String(p.name || p.title)}`}
                               onClick={() =>
                                 handleUpdateStockOrPrice(pid, { stock: Math.max(0, stockVal - 1) })
                               }
@@ -488,6 +489,7 @@ export const StoreManagementPanel: React.FC = () => {
                             </span>
                             <button
                               type="button"
+                              aria-label={`Increase stock for ${String(p.name || p.title)}`}
                               onClick={() =>
                                 handleUpdateStockOrPrice(pid, { stock: stockVal + 1 })
                               }
@@ -500,11 +502,12 @@ export const StoreManagementPanel: React.FC = () => {
                         <td className="py-2.5 text-right">
                           <button
                             type="button"
+                            aria-label={`Delete product ${String(p.name || p.title)}`}
                             onClick={() => handleDeleteProduct(pid)}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800"
                             title="Delete product"
                           >
-                            <Trash2 size={14} />
+                            <Trash2 size={14} aria-hidden="true" />
                           </button>
                         </td>
                       </tr>

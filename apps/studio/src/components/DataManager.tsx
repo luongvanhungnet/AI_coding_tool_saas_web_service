@@ -112,8 +112,13 @@ export const DataManager: React.FC = () => {
             onChange={(e) => setNewColName(e.target.value)}
             className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white"
           />
-          <button type="submit" className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium">
-            <Plus size={14} />
+          <button
+            type="submit"
+            aria-label="Create collection"
+            title="Create collection"
+            className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium"
+          >
+            <Plus size={14} aria-hidden="true" />
           </button>
         </form>
 
@@ -136,13 +141,15 @@ export const DataManager: React.FC = () => {
               </div>
               <button
                 type="button"
+                aria-label={`Remove collection ${c.name}`}
+                title={`Remove collection ${c.name}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   dispatchCommands([{ operation: 'REMOVE_COLLECTION', collectionId: c.id }]);
                 }}
                 className="text-slate-400 hover:text-red-400"
               >
-                <Trash2 size={13} />
+                <Trash2 size={13} aria-hidden="true" />
               </button>
             </div>
           ))}
