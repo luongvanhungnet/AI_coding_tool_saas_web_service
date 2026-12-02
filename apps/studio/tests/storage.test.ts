@@ -34,6 +34,18 @@ import {
   resetPreviewStore,
   sanitizeProjectId,
 } from '../src/utils/previewNamespace';
+import {
+  DEFAULT_EXPORT_FILENAME,
+  downloadBytes,
+  downloadTextFile,
+  sanitizeExportFilename,
+} from '../src/utils/download';
+import {
+  buildPublishExportFilename,
+  createPublishFullStackZip,
+  createPublishSourceZip,
+  preparePublishBuildPayload,
+} from '../src/components/PublishPanel';
 
 class MemoryLocalStorage implements Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'> {
   private readonly map = new Map<string, string>();
@@ -1006,5 +1018,192 @@ describe('apps/studio IndexedDB storage adapter, versioned migration, quota reco
     resetPreviewStore(emptyProj, { storage: ls });
     expect(ls.getItem(`tf_data_${emptyNs}`)).toBeNull();
     expect(ls.getItem(`tf_data_${defaultNs}`)).toBe('{"items":["default"]}');
+  });
+
+  it('sanitizes export filenames against path traversal, control chars, Windows reserved names, Unicode titles, and empty strings', () => {
+    // 1. Path traversal & separator attacks
+    const traversalCases = [
+      '../etc/passwd',
+      '..\\..\\Windows\\System32\\cmd.exe',
+      '/etc/shadow',
+      'foo/../../bar\\baz',
+      'a...b//c\\\\d',
+      '．．／etc／passwd',
+      '. . / . . / secret',
+    ];
+    for (const raw of traversalCases) {
+      const zipName = sanitizeExportFilename(raw, 'zip');
+      expect(zipName).toBe(sanitizeExportFilename(raw, 'zip')); // deterministic
+      expect(zipName.endsWith('.zip')).toBe(true);
+      expect(zipName).not.toContain('..');
+      expect(zipName).not.toContain('/');
+      expect(zipName).not.toContain('\\');
+      expect(zipName.startsWith('.')).toBe(false);
+      expect(zipName).toMatch(/^[a-z0-9][a-z0-9._-]*\.zip$/);
+    }
+    expect(sanitizeExportFilename('../etc/passwd', 'zip')).toBe('etc-passwd.zip');
+
+    // 2. Windows reserved device names (with and without extensions, mixed case, superscripts)
+    const reservedCases = [
+      'CON',
+      'con',
+      'PRN',
+      'AUX',
+      'NUL',
+      'nul.txt',
+      'CON.tar.gz',
+      'COM1',
+      'com9',
+      'LPT1',
+      'lpt9',
+      'COM¹',
+      'LPT³',
+    ];
+    for (const reserved of reservedCases) {
+      const out = sanitizeExportFilename(reserved, 'json');
+      const firstSeg = out.split('.')[0] ?? '';
+      expect(firstSeg).not.toMatch(/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i);
+      expect(out.endsWith('.json')).toBe(true);
+      expect(out).toMatch(/^[a-z0-9][a-z0-9._-]*\.json$/);
+    }
+    // Non-reserved words starting with reserved prefixes remain natural
+    expect(sanitizeExportFilename('Console App', 'zip')).toBe('console-app.zip');
+
+    // 3. Control chars & bidi override spoofing
+    const bidi = sanitizeExportFilename('invoice\u202Egpj.exe\u0000\u001F\r\n', 'txt');
+    expect(bidi.endsWith('.txt')).toBe(true);
+    expect(bidi).not.toMatch(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E]/);
+    expect(bidi).toMatch(/^[a-z0-9][a-z0-9._-]*\.txt$/);
+
+    // 4. Unicode titles (diacritics, Vietnamese, emoji, non-Latin CJK)
+    expect(sanitizeExportFilename('Café Résumé', 'zip')).toBe('cafe-resume.zip');
+    expect(sanitizeExportFilename('Cửa Hàng Cà Phê', 'zip')).toBe('cua-hang-ca-phe.zip');
+    expect(sanitizeExportFilename('Đơn Hàng 2026', 'project.json')).toBe('don-hang-2026.project.json');
+    expect(sanitizeExportFilename('🚀 Rocket Shop', 'zip')).toBe('rocket-shop.zip');
+    // Pure non-Latin or emoji-only titles fall back deterministically to templateforge-export
+    expect(sanitizeExportFilename('東京ショップ', 'zip')).toBe(`${DEFAULT_EXPORT_FILENAME}.zip`);
+    expect(sanitizeExportFilename('🎉🔥✨', 'txt')).toBe(`${DEFAULT_EXPORT_FILENAME}.txt`);
+
+    // 5. Empty, whitespace, punctuation-only, and non-string inputs fall back to templateforge-export
+    for (const empty of ['', '   \t\n  ', '...', '../..', '///\\\\\\', '\u0000\u0007', null as unknown as string, undefined as unknown as string]) {
+      expect(sanitizeExportFilename(empty, 'zip')).toBe(`${DEFAULT_EXPORT_FILENAME}.zip`);
+      expect(sanitizeExportFilename(empty)).toBe(DEFAULT_EXPORT_FILENAME);
+    }
+
+    // 6. Compound extensions, leading dots, duplicate extension, and unsafe extensions
+    expect(sanitizeExportFilename('My App', '.zip')).toBe('my-app.zip');
+    expect(sanitizeExportFilename('my-app.zip', 'zip')).toBe('my-app.zip');
+    expect(sanitizeExportFilename('My App', '.commands.txt')).toBe('my-app.commands.txt');
+    expect(sanitizeExportFilename('My App', '../zip')).toBe('my-app.zip');
+    expect(sanitizeExportFilename('a'.repeat(200), 'zip').length).toBeLessThanOrEqual(128);
+    const longZipName = sanitizeExportFilename('a'.repeat(200), 'zip');
+    expect(sanitizeExportFilename(longZipName)).toBe(longZipName);
+
+    // 7. downloadBytes and downloadTextFile enforce sanitized a.download filenames
+    const createdLinks: Array<{ download: string; href: string; clicked: boolean }> = [];
+    const origDocument = (globalThis as Record<string, unknown>).document;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    try {
+      URL.createObjectURL = () => 'blob:mock-url';
+      URL.revokeObjectURL = () => {};
+      (globalThis as Record<string, unknown>).document = {
+        createElement: () => {
+          const link = {
+            download: '',
+            href: '',
+            clicked: false,
+            click() {
+              this.clicked = true;
+            },
+          };
+          createdLinks.push(link);
+          return link;
+        },
+      };
+
+      downloadBytes('../etc/passwd.zip', new Uint8Array([1, 2, 3]));
+      downloadTextFile('CON.txt', 'hello');
+      downloadTextFile('   ', 'empty-name');
+
+      expect(createdLinks).toHaveLength(3);
+      expect(createdLinks[0].download).toBe('etc-passwd.zip');
+      expect(createdLinks[0].clicked).toBe(true);
+      expect(createdLinks[1].download).not.toMatch(/^con(\.|$)/i);
+      expect(createdLinks[1].download.endsWith('.txt')).toBe(true);
+      expect(createdLinks[2].download).toBe(DEFAULT_EXPORT_FILENAME);
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      if (origDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = origDocument;
+      }
+    }
+  });
+
+  it('enforces sanitizeExportFilename and stripSecrets across every PublishPanel export path', async () => {
+    const baseProject = createProjectFromCompleteTemplate('project.expense_manager', '../etc/passwd');
+    const polluted = injectSecrets(baseProject);
+    const secretLiterals = [
+      'sk-test-top-level-secret-12345',
+      'sk-deepseek-leaked-67890',
+      'super-secret-keystore-pass',
+      'super-secret-key-pass',
+      'BEGIN PRIVATE KEY',
+      'vnp-hash-secret-leaked-999',
+      'signing-pass-leaked',
+      'bearer-auth-token-leaked',
+      'sk-nested-component-prop-secret',
+      'nested-component-auth-token',
+      'seed-secret-key-leak',
+      'sk-seed-deepseek-leak',
+    ];
+
+    // Verify PublishPanel filename builder for unsafe, reserved, Unicode, and empty names
+    expect(buildPublishExportFilename('../etc/passwd', 'source', 'zip')).toBe('etc-passwd-source.zip');
+    expect(buildPublishExportFilename('CON', 'production-dist', 'zip')).toBe('templateforge-export-con-production-dist.zip');
+    expect(buildPublishExportFilename('NUL', 'fullstack', 'zip')).toBe('templateforge-export-nul-fullstack.zip');
+    expect(buildPublishExportFilename('Cửa Hàng Cà Phê', 'source', 'zip')).toBe('cua-hang-ca-phe-source.zip');
+    expect(buildPublishExportFilename('東京ショップ', 'source', 'zip')).toBe('templateforge-export-source.zip');
+    expect(buildPublishExportFilename('', 'production-dist', 'zip')).toBe('templateforge-export-production-dist.zip');
+
+    // 1. Source ZIP export path in PublishPanel
+    const sourceExport = await createPublishSourceZip(polluted);
+    expect(sourceExport.filename).toBe('etc-passwd-source.zip');
+    expect(sourceExport.filename).not.toContain('..');
+    expect(sourceExport.filename).not.toContain('/');
+    const sourceZip = await JSZip.loadAsync(sourceExport.bytes);
+    for (const fileName of Object.keys(sourceZip.files)) {
+      const entry = sourceZip.files[fileName];
+      if (entry.dir) continue;
+      const content = await entry.async('string');
+      for (const secret of secretLiterals) {
+        expect(content).not.toContain(secret);
+      }
+    }
+
+    // 2. Full-Stack ZIP export path in PublishPanel
+    const fullStackExport = await createPublishFullStackZip({ ...polluted, name: 'CON' });
+    expect(fullStackExport.filename).toBe('templateforge-export-con-fullstack.zip');
+    const fullStackZip = await JSZip.loadAsync(fullStackExport.bytes);
+    for (const fileName of Object.keys(fullStackZip.files)) {
+      const entry = fullStackZip.files[fileName];
+      if (entry.dir) continue;
+      const content = await entry.async('string');
+      for (const secret of secretLiterals) {
+        expect(content).not.toContain(secret);
+      }
+    }
+
+    // 3. Build agent export payload (used by production dist.zip, local hosting, and Android builds)
+    const buildPayload = await preparePublishBuildPayload({ ...polluted, name: '   ' });
+    expect(buildPayload.distFilename).toBe('templateforge-export-production-dist.zip');
+    expect(buildPayload.projectId).toMatch(/^[a-z0-9][a-z0-9-]*$/);
+    const serializedFiles = JSON.stringify(buildPayload.files);
+    for (const secret of secretLiterals) {
+      expect(serializedFiles).not.toContain(secret);
+    }
   });
 });
