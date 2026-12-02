@@ -40,22 +40,36 @@ function resolveAsset(root: string, requested: string): string | undefined {
   return canonical;
 }
 
+interface StartHostingOptions {
+  projectId: string;
+  distDir: string;
+  port: number;
+  allowLan?: boolean;
+}
+
 export class LocalHostingManager {
   private servers = new Map<string, { server: http.Server; info: HostedSiteInfo }>();
 
-  async start(options: {
-    projectId: string;
-    distDir: string;
-    port: number;
-    allowLan?: boolean;
-  }): Promise<HostedSiteInfo> {
+  private operations: Promise<void> = Promise.resolve();
+
+  private schedule<T>(work: () => Promise<T>): Promise<T> {
+    const operation = this.operations.then(work);
+    this.operations = operation.then(() => undefined, () => undefined);
+    return operation;
+  }
+
+  start(options: StartHostingOptions): Promise<HostedSiteInfo> {
+    return this.schedule(() => this.startSite(options));
+  }
+
+  private async startSite(options: StartHostingOptions): Promise<HostedSiteInfo> {
     if (!fs.existsSync(options.distDir)) {
       throw new Error('Build output dist/ not found. Build the web app first.');
     }
 
     if (options.allowLan) throw new Error('Local hosting is available on loopback only.');
     if (fs.lstatSync(options.distDir).isSymbolicLink()) throw new Error('Path traversal through a symlink blocked.');
-    await this.stop(options.projectId);
+    await this.stopSite(options.projectId);
 
     const bindHost = '127.0.0.1';
     const rootDir = fs.realpathSync(options.distDir);
@@ -123,7 +137,11 @@ export class LocalHostingManager {
     return info;
   }
 
-  async stop(projectId: string): Promise<boolean> {
+  stop(projectId: string): Promise<boolean> {
+    return this.schedule(() => this.stopSite(projectId));
+  }
+
+  private async stopSite(projectId: string): Promise<boolean> {
     const entry = this.servers.get(projectId);
     if (!entry) return false;
     await new Promise<void>((resolve) => {
@@ -134,10 +152,12 @@ export class LocalHostingManager {
     return true;
   }
 
-  async stopAll(): Promise<void> {
-    for (const id of Array.from(this.servers.keys())) {
-      await this.stop(id);
-    }
+  stopAll(): Promise<void> {
+    return this.schedule(async () => {
+      for (const id of this.servers.keys()) {
+        await this.stopSite(id);
+      }
+    });
   }
 
   list(): HostedSiteInfo[] {

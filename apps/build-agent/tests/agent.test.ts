@@ -188,6 +188,21 @@ describe('apps/build-agent — pairing auth, sandboxing, env detection, build qu
     }
   });
 
+  it('closes replaced listeners when hosting starts overlap for the same project', async () => {
+    fs.writeFileSync(path.join(tmpRoot, 'index.html'), 'test');
+    const hosting = new LocalHostingManager();
+    const options = { projectId: 'overlap', distDir: tmpRoot, port: 0 };
+    try {
+      const sites = await Promise.all([hosting.start(options), hosting.start(options)]);
+      await hosting.stopAll();
+      for (const { port } of sites) {
+        await expect(fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(1000) })).rejects.toThrow();
+      }
+    } finally {
+      await hosting.stopAll();
+    }
+  });
+
   it('bounds stored log lines and cancels queued and active jobs through authenticated requests', async () => {
     const logs: string[] = [];
     appendBuildLogs(logs, Array.from({ length: 550 }, (_, index) => String(index)).join('\n'));
