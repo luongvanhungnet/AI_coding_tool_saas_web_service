@@ -65,7 +65,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T30` | Server body size limits, CORS allowlist & AI history pagination bounds | `apps/server` | P0 | `T26` | `H2` | commit 90f04d7, 26 server / 252 total |
 | [x] | `T31` | VNPay 2.1.0 IPN idempotency, `vnp_Amount` check & replay guard | `packages/generator` | P1 | `T13` | `I` | commit 7aa3abd, 6 vnpay / 253 total |
 | [x] | `T32` | Exported support ticket lifecycle, rate limiting & admin reply workflow | `packages/generator` | P1 | `T09` | `I` | commit 4a1e538, 12 generator / 255 total |
-| [ ] | `T33` | Store SEO emitter XML escaping, canonical URLs & JSON-LD validation | `packages/generator` | P1 | — | `I` |
+| [x] | `T33` | Store SEO emitter XML escaping, canonical URLs & JSON-LD validation | `packages/generator` | P1 | — | `I` | commit cea4708, 15 generator / 258 total |
 | [ ] | `T34` | Auth companion PBKDF2 constant-time verify & session revocation | `packages/generator`, `packages/core` | P1 | `T10` | `I2` |
 | [ ] | `T35` | Deterministic `generateAppFiles()` hash & zero-placeholder-import audit | `packages/generator` | P2 | `T14`, `T33` | `I2` |
 | [ ] | `T36` | CompleteProject templates (`15` presets) schema & DSL lint suite | `packages/templates`, `packages/core` | P1 | `T15` | `J` |
@@ -801,7 +801,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T33 — Store SEO emitter XML escaping, canonical URLs & JSON-LD validation
+### [x] T33 — Store SEO emitter XML escaping, canonical URLs & JSON-LD validation — commit cea4708, 15 generator / 258 total pass
 - **Workspace**: `packages/generator`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `I`
 - **Target Files**:
