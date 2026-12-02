@@ -1,8 +1,16 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createEmptyProject, formatCommandMarkdown } from '@templateforge/core';
+import {
+  DEMO_PACKS,
+  createEmptyProject,
+  formatCommandMarkdown,
+  isSafeUrl,
+  validateDemoCatalog,
+} from '@templateforge/core';
 import { createProjectFromCompleteTemplate } from '@templateforge/templates';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from '../src/app.js';
@@ -17,6 +25,12 @@ import {
   rotateEncryptionKey,
 } from '../src/crypto.js';
 import { StudioDatabase } from '../src/db.js';
+import {
+  DemoCatalogValidationError,
+  createDemoCatalog,
+  seedDemoCatalog,
+  type DemoCatalogPgClient,
+} from '../src/demoCatalog.js';
 
 describe('apps/server — AES-256-GCM crypto & key rotation', () => {
   let tmpDir: string;
@@ -254,6 +268,245 @@ describe('apps/server — AES-256-GCM crypto & key rotation', () => {
     } finally {
       reopened.close();
     }
+  });
+});
+
+describe('apps/server — Demo catalog idempotency & seed-demo-catalog CLI', () => {
+  let tmpDir: string;
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+  const seedScriptPath = path.join(repoRoot, 'scripts/seed-demo-catalog.mjs');
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-demo-catalog-test-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('validates built-in DEMO_PACKS integrity and rejects unsafe URLs, missing slugs/SKUs, duplicates, and secrets/PII', () => {
+    const ok = validateDemoCatalog(DEMO_PACKS);
+    expect(ok.valid, JSON.stringify(ok.errors)).toBe(true);
+    expect(ok.errors).toEqual([]);
+    expect(ok.summary).toEqual({
+      packCount: 3,
+      productCount: 9,
+      categoryCount: 9,
+      collectionCount: 6,
+      mediaUrlsChecked: 15,
+    });
+
+    for (const pack of Object.values(DEMO_PACKS)) {
+      expect(pack.slug).toBeTruthy();
+      expect(isSafeUrl(pack.posterUrl!)).toBe(true);
+      expect(isSafeUrl(pack.videoUrl!)).toBe(true);
+      for (const product of pack.products) {
+        expect(product.sku.trim().length).toBeGreaterThan(0);
+        expect(product.slug && product.slug.trim().length).toBeGreaterThan(0);
+        expect(product.imageUrl && isSafeUrl(product.imageUrl)).toBe(true);
+      }
+    }
+
+    // Reject unsafe image URLs, invalid slugs, and duplicate SKUs/categories/collections
+    const mutatedPacks = structuredClone(Object.values(DEMO_PACKS));
+    mutatedPacks[0].products[0].imageUrl = 'javascript:alert(1)';
+    mutatedPacks[0].products[1].slug = 'Invalid Slug!';
+    mutatedPacks[1].products[0].sku = mutatedPacks[0].products[1].sku.toLowerCase();
+    mutatedPacks[1].categories = ['Essays', 'essays'];
+    mutatedPacks[1].collections = ['reader-gifts', 'reader-gifts'];
+    mutatedPacks[2].posterUrl = '/demo-media/../.secret.key';
+
+    const invalid = validateDemoCatalog(mutatedPacks);
+    expect(invalid.valid).toBe(false);
+    const codes = new Set(invalid.errors.map((e) => e.code));
+    expect(codes.has('UNSAFE_URL')).toBe(true);
+    expect(codes.has('INVALID_SLUG')).toBe(true);
+    expect(codes.has('DUPLICATE_PRODUCT_SKU')).toBe(true);
+    expect(codes.has('DUPLICATE_CATEGORY')).toBe(true);
+    expect(codes.has('DUPLICATE_COLLECTION')).toBe(true);
+
+    // Reject empty SKU via schema validation
+    const emptySkuPacks = structuredClone(Object.values(DEMO_PACKS));
+    emptySkuPacks[0].products[2].sku = '   ';
+    const emptySkuCheck = validateDemoCatalog(emptySkuPacks);
+    expect(emptySkuCheck.valid).toBe(false);
+    expect(emptySkuCheck.errors.some((e) => e.code === 'SCHEMA_INVALID' && e.path.endsWith('.sku'))).toBe(true);
+
+    // Reject secrets and PII without leaking raw values in error messages
+    const secretFixture = structuredClone(Object.values(DEMO_PACKS));
+    const rawSecret = 'sk-demo-catalog-forbidden-99999';
+    const rawEmail = 'customer@private.example';
+    secretFixture[0].description = `Contact ${rawEmail} with token ${rawSecret}`;
+    (secretFixture[1] as Record<string, unknown>).apiKey = rawSecret;
+
+    const secretCheck = validateDemoCatalog(secretFixture);
+    expect(secretCheck.valid).toBe(false);
+    expect(secretCheck.errors.some((e) => e.code === 'SECRET_OR_PII_DETECTED')).toBe(true);
+    expect(secretCheck.errors.some((e) => e.code === 'SECRET_OR_PII_KEY')).toBe(true);
+    expect(JSON.stringify(secretCheck.errors)).not.toContain(rawSecret);
+    expect(JSON.stringify(secretCheck.errors)).not.toContain(rawEmail);
+
+    // Reject prototype pollution keys
+    const polluted = JSON.parse('[{"__proto__":{"polluted":true}}]');
+    const pollutedCheck = validateDemoCatalog(polluted);
+    expect(pollutedCheck.valid).toBe(false);
+    expect(pollutedCheck.errors[0].code).toBe('UNSAFE_OBJECT');
+  });
+
+  it('seeds SQLite demo catalog idempotently across repeated calls with zero duplicate products, categories, or collections', async () => {
+    const sqlitePath = path.join(tmpDir, 'demo-catalog.sqlite');
+
+    const first = await seedDemoCatalog({ sqlitePath });
+    expect(first.ok).toBe(true);
+    expect(first.mode).toBe('sqlite');
+    expect(first.inserted).toEqual({ packs: 3, products: 9, categories: 9, collections: 6 });
+    expect(first.skipped).toEqual({ packs: 0, products: 0, categories: 0, collections: 0 });
+    expect(first.totals).toEqual({ packs: 3, products: 9, categories: 9, collections: 6 });
+
+    const second = await seedDemoCatalog({ sqlitePath });
+    expect(second.inserted).toEqual({ packs: 0, products: 0, categories: 0, collections: 0 });
+    expect(second.skipped).toEqual({ packs: 3, products: 9, categories: 9, collections: 6 });
+    expect(second.totals).toEqual({ packs: 3, products: 9, categories: 9, collections: 6 });
+
+    const catalog = createDemoCatalog({ sqlitePath });
+    try {
+      const third = await catalog.seed();
+      expect(third.inserted).toEqual({ packs: 0, products: 0, categories: 0, collections: 0 });
+      expect(third.totals).toEqual({ packs: 3, products: 9, categories: 9, collections: 6 });
+
+      const listed = await catalog.list();
+      expect(listed).toHaveLength(3);
+      expect(listed.map((p) => p.id)).toEqual(['books', 'outdoor', 'workspace']);
+      expect(listed.flatMap((p) => p.products)).toHaveLength(9);
+      expect(listed.flatMap((p) => p.categories ?? [])).toHaveLength(9);
+      expect(listed.flatMap((p) => p.collections ?? [])).toHaveLength(6);
+    } finally {
+      await catalog.close();
+    }
+
+    // Invalid catalog throws DemoCatalogValidationError without mutating SQLite
+    const badPacks = structuredClone(Object.values(DEMO_PACKS));
+    badPacks[0].products[0].imageUrl = 'data:text/html;base64,PHNjcmlwdD4=';
+    await expect(seedDemoCatalog({ sqlitePath, packs: badPacks })).rejects.toThrow(
+      DemoCatalogValidationError,
+    );
+  });
+
+  it('supports dry-run mode without disk mutation and idempotent PostgreSQL transactional seeding', async () => {
+    const dryRunRes = await seedDemoCatalog({ dryRun: true });
+    expect(dryRunRes.ok).toBe(true);
+    expect(dryRunRes.mode).toBe('dry-run');
+    expect(dryRunRes.inserted).toEqual({ packs: 0, products: 0, categories: 0, collections: 0 });
+    expect(dryRunRes.totals).toEqual({ packs: 3, products: 9, categories: 9, collections: 6 });
+
+    // Stateful SQL table store verifying PostgreSQL ON CONFLICT DO NOTHING idempotency
+    const pgPacks = new Set<string>();
+    const pgProducts = new Set<string>();
+    const pgCategories = new Set<string>();
+    const pgCollections = new Set<string>();
+    const sqlLog: string[] = [];
+
+    const pgClient: DemoCatalogPgClient = {
+      async query<R = Record<string, unknown>>(text: string, values: unknown[] = []) {
+        const sql = text.replace(/\s+/g, ' ').trim();
+        sqlLog.push(sql);
+
+        if (sql.startsWith('INSERT INTO templateforge_demo.packs')) {
+          const id = String(values[0]);
+          if (pgPacks.has(id)) return { rows: [] as R[], rowCount: 0 };
+          pgPacks.add(id);
+          return { rows: [{ id }] as unknown as R[], rowCount: 1 };
+        }
+        if (sql.startsWith('INSERT INTO templateforge_demo.products')) {
+          const id = String(values[0]);
+          if (pgProducts.has(id)) return { rows: [] as R[], rowCount: 0 };
+          pgProducts.add(id);
+          return { rows: [{ id }] as unknown as R[], rowCount: 1 };
+        }
+        if (sql.startsWith('INSERT INTO templateforge_demo.categories')) {
+          const key = `${values[0]}::${values[1]}`;
+          if (pgCategories.has(key)) return { rows: [] as R[], rowCount: 0 };
+          pgCategories.add(key);
+          return { rows: [{ name: values[1] }] as unknown as R[], rowCount: 1 };
+        }
+        if (sql.startsWith('INSERT INTO templateforge_demo.collections')) {
+          const key = `${values[0]}::${values[1]}`;
+          if (pgCollections.has(key)) return { rows: [] as R[], rowCount: 0 };
+          pgCollections.add(key);
+          return { rows: [{ slug: values[1] }] as unknown as R[], rowCount: 1 };
+        }
+        if (sql.includes('FROM templateforge_demo.packs')) {
+          return { rows: [{ count: pgPacks.size }] as unknown as R[], rowCount: 1 };
+        }
+        if (sql.includes('FROM templateforge_demo.products')) {
+          return { rows: [{ count: pgProducts.size }] as unknown as R[], rowCount: 1 };
+        }
+        if (sql.includes('FROM templateforge_demo.categories')) {
+          return { rows: [{ count: pgCategories.size }] as unknown as R[], rowCount: 1 };
+        }
+        if (sql.includes('FROM templateforge_demo.collections')) {
+          return { rows: [{ count: pgCollections.size }] as unknown as R[], rowCount: 1 };
+        }
+        return { rows: [] as R[], rowCount: 0 };
+      },
+    };
+
+    const pgFirst = await seedDemoCatalog({ pgClient });
+    expect(pgFirst.mode).toBe('postgres');
+    expect(pgFirst.inserted).toEqual({ packs: 3, products: 9, categories: 9, collections: 6 });
+    expect(pgFirst.totals).toEqual({ packs: 3, products: 9, categories: 9, collections: 6 });
+
+    const pgSecond = await seedDemoCatalog({ pgClient });
+    expect(pgSecond.inserted).toEqual({ packs: 0, products: 0, categories: 0, collections: 0 });
+    expect(pgSecond.skipped).toEqual({ packs: 3, products: 9, categories: 9, collections: 6 });
+    expect(pgSecond.totals).toEqual({ packs: 3, products: 9, categories: 9, collections: 6 });
+    expect(sqlLog).toContain('BEGIN');
+    expect(sqlLog).toContain('COMMIT');
+  });
+
+  it('executes scripts/seed-demo-catalog.mjs --verify and --dry-run without mutating disk or leaking credentials', () => {
+    const fakeSecretDbUrl = 'postgres://demo:never-log-this-secret@127.0.0.1:5432/demo';
+    const env = { ...process.env, DEMO_DATABASE_URL: fakeSecretDbUrl, DATABASE_URL: '' };
+
+    const verifyStdout = execFileSync(process.execPath, [seedScriptPath, '--verify', '--json'], {
+      cwd: tmpDir,
+      env,
+      encoding: 'utf8',
+    });
+    expect(verifyStdout).not.toContain('never-log-this-secret');
+    const verifyReport = JSON.parse(verifyStdout);
+    expect(verifyReport).toMatchObject({
+      ok: true,
+      mode: 'verify',
+      mutated: false,
+      summary: {
+        packCount: 3,
+        productCount: 9,
+        categoryCount: 9,
+        collectionCount: 6,
+        mediaUrlsChecked: 15,
+      },
+    });
+
+    const dryRunStdout = execFileSync(process.execPath, [seedScriptPath, '--dry-run', '--json'], {
+      cwd: tmpDir,
+      env,
+      encoding: 'utf8',
+    });
+    expect(dryRunStdout).not.toContain('never-log-this-secret');
+    const dryRunReport = JSON.parse(dryRunStdout);
+    expect(dryRunReport).toMatchObject({
+      ok: true,
+      mode: 'dry-run',
+      mutated: false,
+      plan: {
+        databaseConfigured: true,
+      },
+    });
+    expect(dryRunReport.plan.packs).toHaveLength(3);
+
+    // Confirm zero files were written inside tmpDir
+    expect(fs.readdirSync(tmpDir)).toEqual([]);
   });
 });
 
