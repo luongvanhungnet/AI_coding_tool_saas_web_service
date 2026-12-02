@@ -1,13 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CommerceEngine,
   computeEffectiveUnitPriceMinor,
+  currencyExponent,
+  DataEngine,
   evaluateFlashSaleStatus,
+  fromMinorUnits,
   isWithinSaleWindow,
   LocalPersonalizationStore,
   MemoryStorageAdapter,
   PERSONALIZATION_STORAGE_PREFIX,
   personalizationStorageKey,
+  priceCartWithFlashSalesAndCoupon,
+  roundHalfUp,
+  roundHalfUpRatio,
   selectActiveOfferForProduct,
+  toMinorUnits,
+  validateCouponFlashSaleStacking,
+  type CouponStackingPolicy,
   type FlashSaleCampaign,
 } from '../src/index.js';
 
@@ -135,5 +145,539 @@ describe('packages/core — LocalPersonalizationStore', () => {
     store.setOptOut(false);
     store.recordView({ id: 'p2', category: 'Accessories' }, '2026-11-01T10:07:00.000Z');
     expect(store.getRecentlyViewed().map((r) => r.productId)).toEqual(['p2']);
+  });
+});
+
+function createCommerceFixture(options: {
+  currency?: string;
+  products: Array<{ id: string; name: string; price: number; stock: number }>;
+  coupons?: Array<{
+    id: string;
+    code: string;
+    type: 'percent' | 'fixed';
+    value: number;
+    minOrder?: number;
+    active?: boolean;
+    stackableWithFlashSale?: boolean;
+  }>;
+}) {
+  const storage = new MemoryStorageAdapter();
+  const dataEngine = new DataEngine({
+    namespace: `t08-${options.currency || 'USD'}`,
+    storage,
+    collections: [
+      {
+        id: 'products',
+        name: 'Products',
+        fields: [
+          { name: 'id', label: 'ID', type: 'string' },
+          { name: 'name', label: 'Name', type: 'string', required: true },
+          { name: 'price', label: 'Price', type: 'number', required: true },
+          { name: 'stock', label: 'Stock', type: 'number', required: true },
+        ],
+        seedData: options.products,
+      },
+      {
+        id: 'coupons',
+        name: 'Coupons',
+        fields: [
+          { name: 'id', label: 'ID', type: 'string' },
+          { name: 'code', label: 'Code', type: 'string', required: true },
+          { name: 'type', label: 'Type', type: 'select', options: ['percent', 'fixed'] },
+          { name: 'value', label: 'Value', type: 'number', required: true },
+          { name: 'minOrder', label: 'Min Order', type: 'number' },
+          { name: 'active', label: 'Active', type: 'boolean' },
+          { name: 'stackableWithFlashSale', label: 'Stackable', type: 'boolean' },
+        ],
+        seedData: options.coupons ?? [],
+      },
+      {
+        id: 'orders',
+        name: 'Orders',
+        fields: [
+          { name: 'id', label: 'ID', type: 'string' },
+          { name: 'orderNumber', label: 'Order #', type: 'string' },
+          { name: 'customerName', label: 'Customer', type: 'string' },
+          { name: 'customerEmail', label: 'Email', type: 'string' },
+          { name: 'shippingAddress', label: 'Address', type: 'string' },
+          { name: 'total', label: 'Total', type: 'number' },
+          { name: 'status', label: 'Status', type: 'string' },
+        ],
+        seedData: [],
+      },
+    ],
+  });
+  const commerce = new CommerceEngine({
+    dataEngine,
+    namespace: `t08-${options.currency || 'USD'}`,
+    storage,
+    currency: options.currency,
+  });
+  return { commerce, dataEngine };
+}
+
+describe('packages/core — multi-currency minor units & half-up rounding policy', () => {
+  it('centralizes currencyExponent lookup for zero-decimal and two-decimal currencies', () => {
+    expect(currencyExponent('VND')).toBe(0);
+    expect(currencyExponent('vnd')).toBe(0);
+    expect(currencyExponent('  JPY  ')).toBe(0);
+    expect(currencyExponent('KRW')).toBe(0);
+    expect(currencyExponent('USD')).toBe(2);
+    expect(currencyExponent('EUR')).toBe(2);
+    expect(currencyExponent('eur')).toBe(2);
+    expect(currencyExponent('')).toBe(2);
+    expect(currencyExponent(undefined)).toBe(2);
+  });
+
+  it('converts minor units consistently across VND, JPY, KRW, USD, EUR with zero floating-point drift', () => {
+    // Zero-decimal currencies keep integer minor units unchanged
+    expect(toMinorUnits(199000, 'VND')).toBe(199000);
+    expect(fromMinorUnits(199000, 'VND')).toBe(199000);
+    expect(toMinorUnits(199000.5, 'VND')).toBe(199001);
+    expect(toMinorUnits(1500, 'JPY')).toBe(1500);
+    expect(fromMinorUnits(1500, 'JPY')).toBe(1500);
+    expect(toMinorUnits(29000, 'KRW')).toBe(29000);
+    expect(fromMinorUnits(29000, 'KRW')).toBe(29000);
+
+    // Two-decimal currencies defeat IEEE-754 float traps (0.1 + 0.2, 1.005, 35.855, 19.99, 0.01)
+    expect(toMinorUnits(0.1 + 0.2, 'USD')).toBe(30);
+    expect(fromMinorUnits(toMinorUnits(0.1 + 0.2, 'USD'), 'USD')).toBe(0.3);
+    expect(toMinorUnits(1.005, 'USD')).toBe(101);
+    expect(toMinorUnits(35.855, 'EUR')).toBe(3586);
+    expect(toMinorUnits(19.99, 'USD')).toBe(1999);
+    expect(fromMinorUnits(1999, 'USD')).toBe(19.99);
+    expect(toMinorUnits(0.01, 'EUR')).toBe(1);
+    expect(fromMinorUnits(1, 'EUR')).toBe(0.01);
+
+    // Non-finite and negative zero hygiene
+    expect(toMinorUnits(NaN, 'USD')).toBe(0);
+    expect(toMinorUnits(Infinity, 'VND')).toBe(0);
+    expect(Object.is(toMinorUnits(-0, 'USD'), 0)).toBe(true);
+    expect(Object.is(fromMinorUnits(-0, 'VND'), 0)).toBe(true);
+    expect(fromMinorUnits(NaN, 'JPY')).toBe(0);
+  });
+
+  it('enforces exact half-up integer rounding without IEEE-754 drift', () => {
+    expect(roundHalfUp(0.5)).toBe(1);
+    expect(roundHalfUp(1.5)).toBe(2);
+    expect(roundHalfUp(2.4999)).toBe(2);
+    expect(roundHalfUp(-0.5)).toBe(-1);
+    expect(Object.is(roundHalfUp(-0.4), 0)).toBe(true);
+
+    // Classic JS float traps where Math.round(minor * rate) under-rounds:
+    // 50 * 0.29 === 14.499999999999998 in IEEE-754, exact is 14.5 -> 15
+    expect(roundHalfUpRatio(50, 0.29, 1)).toBe(15);
+    // 50 * 0.57 === 28.499999999999996 in IEEE-754, exact is 28.5 -> 29
+    expect(roundHalfUpRatio(50, 0.57, 1)).toBe(29);
+    // 25 * 0.58 === 14.499999999999998 in IEEE-754, exact is 14.5 -> 15
+    expect(roundHalfUpRatio(25, 0.58, 1)).toBe(15);
+    // Odd cent / VND half-up checks
+    expect(roundHalfUpRatio(1, 50, 100)).toBe(1);
+    expect(roundHalfUpRatio(1999, 15, 100)).toBe(300);
+    expect(roundHalfUpRatio(199005, 10, 100)).toBe(19901);
+  });
+
+  it('handles multi-currency cart totals, minOrder float edge cases, 0%/100% coupons, and free-shipping boundaries', () => {
+    // 1. Float drift in minOrder: 3 * 0.29 = 0.8699999999999999 in JS, must satisfy minOrder 0.87
+    const usdFixture = createCommerceFixture({
+      currency: 'USD',
+      products: [
+        { id: 'p_tiny', name: 'Sticker', price: 0.29, stock: 20 },
+        { id: 'p_penny', name: 'Pin', price: 0.01, stock: 20 },
+        { id: 'p_odd', name: 'Shirt', price: 19.99, stock: 20 },
+      ],
+      coupons: [
+        { id: 'c_min', code: 'EXACT87', type: 'percent', value: 10, minOrder: 0.87, active: true },
+        { id: 'c_zero', code: 'ZERO0', type: 'percent', value: 0, minOrder: 0, active: true },
+        { id: 'c_full', code: 'FREE100', type: 'percent', value: 100, minOrder: 0, active: true },
+        { id: 'c_over', code: 'OVER200', type: 'percent', value: 200, minOrder: 0, active: true },
+      ],
+    });
+
+    expect(usdFixture.commerce.addToCart('p_tiny', 3).ok).toBe(true);
+    expect(usdFixture.commerce.applyCoupon('EXACT87').ok).toBe(true);
+    const t87 = usdFixture.commerce.getCartTotals({ taxRate: 0.08, shippingFee: 0.2, freeShippingMin: 10 });
+    expect(t87.subtotal).toBe(0.87);
+    expect(t87.discount).toBe(0.09); // 87 * 10% = 8.7 -> 9 cents
+    expect(t87.shipping).toBe(0.2);
+    expect(t87.tax).toBe(0.06); // 78 * 0.08 = 6.24 -> 6 cents
+    expect(t87.total).toBe(1.04); // 87 - 9 + 20 + 6 = 104 cents
+
+    // 0% coupon
+    expect(usdFixture.commerce.applyCoupon('ZERO0').ok).toBe(true);
+    const tZero = usdFixture.commerce.getCartTotals({ taxRate: 0.29, shippingFee: 0, freeShippingMin: 0 });
+    expect(tZero.discount).toBe(0);
+    expect(tZero.tax).toBe(0.25); // 87 * 0.29 = 25.23 -> 25
+    expect(tZero.total).toBe(1.12);
+
+    // 100% coupon on odd price (19.99)
+    usdFixture.commerce.clearCart();
+    usdFixture.commerce.addToCart('p_odd', 3); // 59.97
+    expect(usdFixture.commerce.applyCoupon('FREE100').ok).toBe(true);
+    const tFull = usdFixture.commerce.getCartTotals({ taxRate: 0.1, shippingFee: 5.5, freeShippingMin: 50 });
+    expect(tFull.subtotal).toBe(59.97);
+    expect(tFull.discount).toBe(59.97);
+    expect(tFull.tax).toBe(0);
+    expect(tFull.shipping).toBe(5.5); // post-discount 0 < 50
+    expect(tFull.total).toBe(5.5);
+
+    // >100% coupon clamped cleanly so total never goes negative
+    expect(usdFixture.commerce.applyCoupon('OVER200').ok).toBe(true);
+    const tOver = usdFixture.commerce.getCartTotals({ taxRate: 0.1, shippingFee: 0, freeShippingMin: 0 });
+    expect(tOver.discount).toBe(59.97);
+    expect(tOver.total).toBe(0);
+
+    // 2. Zero-decimal currency VND with 199000 price, half-up discount/tax, free-shipping threshold
+    const vndFixture = createCommerceFixture({
+      currency: 'VND',
+      products: [
+        { id: 'v1', name: 'Ao Khoac', price: 199000, stock: 10 },
+        { id: 'v2', name: 'Tat', price: 1, stock: 10 },
+      ],
+      coupons: [
+        { id: 'vc1', code: 'GIAM15', type: 'percent', value: 15, minOrder: 100000, active: true },
+        { id: 'vc2', code: 'GIAM50K', type: 'fixed', value: 50000, minOrder: 150000, active: true },
+      ],
+    });
+
+    vndFixture.commerce.addToCart('v1', 2); // 398000 VND
+    expect(vndFixture.commerce.applyCoupon('GIAM15').ok).toBe(true);
+    const vndBelowThreshold = vndFixture.commerce.getCartTotals({
+      taxRate: 0.08,
+      shippingFee: 30000,
+      freeShippingMin: 338301,
+    });
+    expect(vndBelowThreshold.subtotal).toBe(398000);
+    expect(vndBelowThreshold.discount).toBe(59700); // 398000 * 15% = 59700
+    expect(vndBelowThreshold.shipping).toBe(30000); // 338300 < 338301
+    expect(vndBelowThreshold.tax).toBe(27064); // 338300 * 0.08 = 27064
+    expect(vndBelowThreshold.total).toBe(395364);
+    expect(
+      vndBelowThreshold.subtotal -
+        vndBelowThreshold.discount +
+        vndBelowThreshold.shipping +
+        vndBelowThreshold.tax,
+    ).toBe(vndBelowThreshold.total);
+
+    // Exact free-shipping threshold boundary: 338300 >= 338300 -> shipping = 0
+    const vndAtThreshold = vndFixture.commerce.getCartTotals({
+      taxRate: 0.08,
+      shippingFee: 30000,
+      freeShippingMin: 338300,
+    });
+    expect(vndAtThreshold.shipping).toBe(0);
+    expect(vndAtThreshold.total).toBe(365364);
+
+    // Fixed VND coupon: 50000 VND (NOT 50000 * 100!)
+    expect(vndFixture.commerce.applyCoupon('GIAM50K').ok).toBe(true);
+    const vndFixed = vndFixture.commerce.getCartTotals({
+      taxRate: 0.1,
+      shippingFee: 25000,
+      freeShippingMin: 500000,
+    });
+    expect(vndFixed.discount).toBe(50000);
+    expect(vndFixed.tax).toBe(34800); // (398000 - 50000) * 0.1 = 34800
+    expect(vndFixed.total).toBe(407800);
+  });
+
+  it('bounds flash-sale effective unit prices to [0, basePrice] across currencies and invalid inputs', () => {
+    // Zero-decimal VND: fixed and fixed_price must NOT multiply by 100
+    expect(computeEffectiveUnitPriceMinor(199000, 'fixed', 50000, 'VND')).toBe(149000);
+    expect(computeEffectiveUnitPriceMinor(199000, 'fixed', 250000, 'VND')).toBe(0);
+    expect(computeEffectiveUnitPriceMinor(199000, 'fixed_price', 149000, 'VND')).toBe(149000);
+    expect(computeEffectiveUnitPriceMinor(199000, 'fixed_price', 250000, 'VND')).toBe(199000);
+    expect(computeEffectiveUnitPriceMinor(199000, 'percent', 15, 'VND')).toBe(169150);
+
+    // Zero-decimal JPY
+    expect(computeEffectiveUnitPriceMinor(3500, 'fixed', 500, 'JPY')).toBe(3000);
+    expect(computeEffectiveUnitPriceMinor(3500, 'fixed_price', 4000, 'JPY')).toBe(3500);
+
+    // Percent half-up IEEE-754 trap: 50 minor units at 29% off -> discount 15 -> effective 35
+    expect(computeEffectiveUnitPriceMinor(50, 'percent', 29, 'USD')).toBe(35);
+
+    // Invalid / adversarial values never exceed base or go negative
+    expect(computeEffectiveUnitPriceMinor(1999, 'percent', -25, 'USD')).toBe(1999);
+    expect(computeEffectiveUnitPriceMinor(1999, 'percent', 150, 'USD')).toBe(0);
+    expect(computeEffectiveUnitPriceMinor(1999, 'fixed', -10, 'USD')).toBe(1999);
+    expect(computeEffectiveUnitPriceMinor(1999, 'fixed_price', -5, 'USD')).toBe(1999);
+    expect(computeEffectiveUnitPriceMinor(1999, 'percent', NaN, 'USD')).toBe(1999);
+    expect(computeEffectiveUnitPriceMinor(1999, 'fixed', Infinity, 'USD')).toBe(1999);
+    expect(computeEffectiveUnitPriceMinor(-500, 'percent', 10, 'USD')).toBe(0);
+
+    // selectActiveOfferForProduct respects currency for VND campaigns
+    const nowMs = Date.parse('2026-11-01T11:00:00.000Z');
+    const vndSelected = selectActiveOfferForProduct(
+      [
+        makeCampaign({ id: 'vnd_fixed_price', discountType: 'fixed_price', discountValue: 150000 }),
+        makeCampaign({ id: 'vnd_fixed_off', discountType: 'fixed', discountValue: 60000 }),
+        makeCampaign({ id: 'vnd_pct', discountType: 'percent', discountValue: 20 }),
+      ],
+      'p1',
+      199000,
+      nowMs,
+      'VND',
+    );
+    expect(vndSelected).not.toBeNull();
+    expect(vndSelected!.campaign.id).toBe('vnd_fixed_off');
+    expect(vndSelected!.effectiveUnitPriceMinor).toBe(139000);
+  });
+
+  it('validates explicit coupon + flash-sale stacking rules across all policies', () => {
+    const nowMs = Date.parse('2026-11-01T11:00:00.000Z');
+    const campaigns: FlashSaleCampaign[] = [
+      makeCampaign({ id: 'fs_p1', productId: 'p1', discountType: 'percent', discountValue: 20 }),
+    ];
+    const items = [
+      { productId: 'p1', baseUnitPrice: 100, quantity: 1 }, // flash sale -> $80
+      { productId: 'p2', baseUnitPrice: 50, quantity: 1 }, // regular -> $50
+    ];
+    const coupon = { code: 'SAVE10', type: 'percent' as const, value: 10, minOrder: 0, active: true };
+
+    // 1. stack_on_discounted: 10% off $130 = $13 -> $117
+    const stacked = priceCartWithFlashSalesAndCoupon({
+      items,
+      currency: 'USD',
+      campaigns,
+      nowMs,
+      coupon,
+      couponStackingPolicy: 'stack_on_discounted',
+      taxRate: 0.1,
+      shippingFee: 10,
+      freeShippingMin: 200,
+    });
+    expect(stacked.stacking.allowed).toBe(true);
+    expect(stacked.subtotal).toBe(130);
+    expect(stacked.discount).toBe(13);
+    expect(stacked.shipping).toBe(10);
+    expect(stacked.tax).toBe(11.7); // 11700 * 0.1 = 1170
+    expect(stacked.total).toBe(138.7);
+    expect(stacked.totalMinor).toBe(
+      stacked.subtotalMinor - stacked.couponDiscountMinor + stacked.shippingMinor + stacked.taxMinor,
+    );
+
+    // 2. no_stack: coupon rejected when any flash-sale item is present
+    const noStack = priceCartWithFlashSalesAndCoupon({
+      items,
+      currency: 'USD',
+      campaigns,
+      nowMs,
+      coupon,
+      couponStackingPolicy: 'no_stack',
+      taxRate: 0.1,
+      shippingFee: 10,
+      freeShippingMin: 200,
+    });
+    expect(noStack.stacking.allowed).toBe(false);
+    expect(noStack.stacking.reason).toMatch(/stack/i);
+    expect(noStack.discount).toBe(0);
+    expect(noStack.couponCode).toBeNull();
+    expect(noStack.tax).toBe(13);
+    expect(noStack.total).toBe(153);
+
+    // 3. non_sale_items_only: 10% applies only to $50 non-sale item = $5
+    const nonSaleOnly = priceCartWithFlashSalesAndCoupon({
+      items,
+      currency: 'USD',
+      campaigns,
+      nowMs,
+      coupon,
+      couponStackingPolicy: 'non_sale_items_only',
+      taxRate: 0.1,
+      shippingFee: 10,
+      freeShippingMin: 200,
+    });
+    expect(nonSaleOnly.stacking.allowed).toBe(true);
+    expect(nonSaleOnly.stacking.eligibleSubtotalMinor).toBe(5000);
+    expect(nonSaleOnly.discount).toBe(5);
+    expect(nonSaleOnly.tax).toBe(12.5); // 12500 * 0.1 = 1250
+    expect(nonSaleOnly.total).toBe(147.5);
+
+    // 4. Per-coupon stackableWithFlashSale: false overrides default stack_on_discounted
+    const nonStackableCoupon = validateCouponFlashSaleStacking({
+      subtotalMinor: 13000,
+      flashSaleSubtotalMinor: 8000,
+      nonSaleSubtotalMinor: 5000,
+      hasFlashSaleItems: true,
+      coupon: { ...coupon, stackableWithFlashSale: false },
+      currency: 'USD',
+      policy: 'stack_on_discounted',
+    });
+    expect(nonStackableCoupon.allowed).toBe(false);
+    expect(nonStackableCoupon.couponDiscountMinor).toBe(0);
+
+    // 5. 100%-off flash sale (flashSaleSubtotalMinor === 0, hasFlashSaleItems === true) still respects no_stack
+    const freeFlashNoStack = validateCouponFlashSaleStacking({
+      subtotalMinor: 5000,
+      flashSaleSubtotalMinor: 0,
+      nonSaleSubtotalMinor: 5000,
+      hasFlashSaleItems: true,
+      coupon,
+      currency: 'USD',
+      policy: 'no_stack',
+    });
+    expect(freeFlashNoStack.allowed).toBe(false);
+    expect(freeFlashNoStack.couponDiscountMinor).toBe(0);
+
+    // 6. CommerceEngine enforces stacking policy consistently in applyCoupon and getCartTotals
+    const fixture = createCommerceFixture({
+      currency: 'USD',
+      products: [
+        { id: 'p1', name: 'Jacket', price: 100, stock: 10 },
+        { id: 'p2', name: 'Cap', price: 50, stock: 10 },
+      ],
+      coupons: [
+        { id: 'c1', code: 'NOSTACK', type: 'percent', value: 10, minOrder: 0, active: true, stackableWithFlashSale: false },
+      ],
+    });
+    fixture.commerce.addToCart('p1', 1);
+    fixture.commerce.addToCart('p2', 1);
+    const applyRes = fixture.commerce.applyCoupon('NOSTACK', {
+      flashSalePrices: { p1: 80 },
+    });
+    expect(applyRes.ok).toBe(false);
+    expect(applyRes.error).toMatch(/stack/i);
+
+    // 7. CommerceEngine clamps flashSalePrices to [0, basePrice] and persists exact VND order & analytics totals
+    const vndOrderFix = createCommerceFixture({
+      currency: 'VND',
+      products: [{ id: 'vp1', name: 'Pho Bowl', price: 199000, stock: 5 }],
+      coupons: [{ id: 'vc1', code: 'OFF10', type: 'percent', value: 10, minOrder: 0, active: true }],
+    });
+    vndOrderFix.commerce.addToCart('vp1', 2);
+    expect(vndOrderFix.commerce.applyCoupon('OFF10').ok).toBe(true);
+    // Out-of-bounds flashSalePrices (> base or negative) must clamp to base 199000
+    const clampedHigh = vndOrderFix.commerce.getCartTotals({
+      flashSalePrices: { vp1: 250000 },
+      taxRate: 0.1,
+      shippingFee: 30000,
+      freeShippingMin: 500000,
+    });
+    expect(clampedHigh.subtotal).toBe(398000);
+    const clampedNeg = vndOrderFix.commerce.getCartTotals({
+      flashSalePrices: { vp1: -5000 },
+      taxRate: 0.1,
+      shippingFee: 30000,
+      freeShippingMin: 500000,
+    });
+    expect(clampedNeg.subtotal).toBe(398000);
+
+    const placed = vndOrderFix.commerce.placeOrder({
+      customerName: 'Minh Nguyen',
+      customerEmail: 'minh@example.com',
+      shippingAddress: '1 Le Loi, HCMC',
+      taxRate: 0.1,
+      shippingFee: 30000,
+      freeShippingMin: 500000,
+      flashSalePrices: { vp1: 150000 },
+      couponStackingPolicy: 'stack_on_discounted',
+    });
+    expect(placed.ok).toBe(true);
+    // 2 * 150000 = 300000; 10% coupon = 30000 -> 270000; shipping = 30000; tax 10% of 270000 = 27000; total = 327000
+    expect(placed.order?.subtotal).toBe(300000);
+    expect(placed.order?.discount).toBe(30000);
+    expect(placed.order?.shipping).toBe(30000);
+    expect(placed.order?.tax).toBe(27000);
+    expect(placed.order?.total).toBe(327000);
+
+    const analytics = vndOrderFix.commerce.getStoreAnalytics();
+    expect(analytics.totalRevenue).toBe(327000);
+    expect(analytics.estimatedProfit).toBe(114450); // 327000 * 0.35 = 114450 exact integer VND
+  });
+
+  it('satisfies exact minor-unit accounting and non-negativity invariants across currency/price/coupon/qty/tax matrix', () => {
+    const currencies = ['VND', 'JPY', 'KRW', 'USD', 'EUR'] as const;
+    const priceSets: Record<(typeof currencies)[number], number[]> = {
+      VND: [1, 199000, 199005],
+      JPY: [1, 999, 12500],
+      KRW: [10, 19900, 199000],
+      USD: [0.01, 0.1, 0.2, 19.99, 100.01],
+      EUR: [0.01, 0.29, 19.99, 35.85],
+    };
+    const quantities = [1, 2, 3, 7];
+    const couponSpecs = [
+      null,
+      { code: 'P0', type: 'percent' as const, value: 0, active: true },
+      { code: 'P15', type: 'percent' as const, value: 15, active: true },
+      { code: 'P29', type: 'percent' as const, value: 29, active: true },
+      { code: 'P100', type: 'percent' as const, value: 100, active: true },
+      { code: 'F_SM', type: 'fixed' as const, value: 5, active: true },
+      { code: 'F_HUGE', type: 'fixed' as const, value: 1_000_000, active: true },
+    ];
+    const taxRates = [0, 0.08, 0.085, 0.1, 0.29];
+    const policies: CouponStackingPolicy[] = ['stack_on_discounted', 'no_stack', 'non_sale_items_only'];
+    const nowMs = Date.parse('2026-11-01T11:00:00.000Z');
+
+    for (const currency of currencies) {
+      const exp = currencyExponent(currency);
+      const shippingFee = exp === 0 ? 30000 : 9.99;
+      const freeShippingMin = exp === 0 ? 200000 : 50;
+
+      for (const price of priceSets[currency]) {
+        const campaign = makeCampaign({
+          id: `fs_${currency}_${price}`,
+          productId: 'p1',
+          discountType: 'percent',
+          discountValue: 17,
+        });
+
+        for (const qty of quantities) {
+          for (const coupon of couponSpecs) {
+            for (const taxRate of taxRates) {
+              for (const policy of policies) {
+                const res = priceCartWithFlashSalesAndCoupon({
+                  items: [
+                    { productId: 'p1', baseUnitPrice: price, quantity: qty },
+                    { productId: 'p2', baseUnitPrice: price, quantity: 1 },
+                  ],
+                  currency,
+                  campaigns: [campaign],
+                  nowMs,
+                  coupon,
+                  couponStackingPolicy: policy,
+                  taxRate,
+                  shippingFee,
+                  freeShippingMin,
+                });
+
+                // 1. Flash-sale unit price bounds: 0 <= effective <= base
+                for (const line of res.items) {
+                  expect(line.effectiveUnitPriceMinor).toBeGreaterThanOrEqual(0);
+                  expect(line.effectiveUnitPriceMinor).toBeLessThanOrEqual(line.baseUnitPriceMinor);
+                  expect(Number.isInteger(line.effectiveUnitPriceMinor)).toBe(true);
+                }
+
+                // 2. Exact minor-unit identity and non-negativity
+                expect(res.totalMinor).toBeGreaterThanOrEqual(0);
+                expect(res.couponDiscountMinor).toBeGreaterThanOrEqual(0);
+                expect(res.couponDiscountMinor).toBeLessThanOrEqual(res.subtotalMinor);
+                expect(res.totalMinor).toBe(
+                  res.subtotalMinor - res.couponDiscountMinor + res.shippingMinor + res.taxMinor,
+                );
+
+                // 3. Zero drift between display totals and minor-unit totals
+                const recomputedMinor =
+                  toMinorUnits(res.subtotal, currency) -
+                  toMinorUnits(res.discount, currency) +
+                  toMinorUnits(res.shipping, currency) +
+                  toMinorUnits(res.tax, currency);
+                expect(recomputedMinor).toBe(res.totalMinor);
+                expect(fromMinorUnits(recomputedMinor, currency)).toBe(res.total);
+                expect(res.total).toBeGreaterThanOrEqual(0);
+
+                // 4. Zero-decimal currencies never emit fractional display values
+                if (exp === 0) {
+                  expect(Number.isInteger(res.subtotal)).toBe(true);
+                  expect(Number.isInteger(res.discount)).toBe(true);
+                  expect(Number.isInteger(res.shipping)).toBe(true);
+                  expect(Number.isInteger(res.tax)).toBe(true);
+                  expect(Number.isInteger(res.total)).toBe(true);
+                  expect(res.subtotal - res.discount + res.shipping + res.tax).toBe(res.total);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   });
 });

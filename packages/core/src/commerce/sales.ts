@@ -1,5 +1,15 @@
 import { MemoryStorageAdapter, type StorageAdapter } from '../data/store.js';
-import { toMinorUnits } from './store.js';
+import {
+  currencyExponent,
+  fromMinorUnits,
+  roundHalfUp,
+  roundHalfUpRatio,
+  toMinorUnits,
+  validateCouponFlashSaleStacking,
+  type CouponDefinition,
+  type CouponStackingPolicy,
+  type StackingValidationResult,
+} from './store.js';
 
 export type FlashSaleDiscountType = 'percent' | 'fixed' | 'fixed_price';
 
@@ -75,26 +85,31 @@ export function personalizationStorageKey(namespace: string): string {
 }
 
 /**
- * Compute deterministic effective unit price in integer minor units (cents).
+ * Compute deterministic effective unit price in integer minor units for the given currency.
+ * Enforces explicit half-up rounding for percentage discounts and strictly guarantees
+ * `0 <= result <= safeBase` (never exceeds base product price and never goes negative).
  */
 export function computeEffectiveUnitPriceMinor(
   basePriceMinor: number,
   discountType: FlashSaleDiscountType,
   discountValue: number,
+  currency = 'USD',
 ): number {
-  const safeBase = Math.max(0, Math.round(Number.isFinite(basePriceMinor) ? basePriceMinor : 0));
+  const safeBase = Math.max(0, roundHalfUp(Number.isFinite(basePriceMinor) ? basePriceMinor : 0));
   const rawVal = Number(discountValue);
   if (!Number.isFinite(rawVal) || rawVal < 0) return safeBase;
   if (discountType === 'percent') {
     const pct = Math.min(100, Math.max(0, rawVal));
-    const discountMinor = Math.round((safeBase * pct) / 100);
-    return Math.max(0, safeBase - discountMinor);
+    const discountMinor = Math.max(0, roundHalfUpRatio(safeBase, pct, 100));
+    return Math.min(safeBase, Math.max(0, safeBase - discountMinor));
   }
   if (discountType === 'fixed') {
-    return Math.max(0, safeBase - toMinorUnits(rawVal));
+    const discountMinor = Math.max(0, toMinorUnits(rawVal, currency));
+    return Math.min(safeBase, Math.max(0, safeBase - discountMinor));
   }
   if (discountType === 'fixed_price') {
-    return Math.min(safeBase, Math.max(0, toMinorUnits(rawVal)));
+    const targetMinor = Math.max(0, toMinorUnits(rawVal, currency));
+    return Math.min(safeBase, targetMinor);
   }
   return safeBase;
 }
@@ -141,6 +156,7 @@ export function selectActiveOfferForProduct(
   productId: string,
   basePriceMinor: number,
   nowMs: number,
+  currency = 'USD',
 ): { campaign: FlashSaleCampaign; effectiveUnitPriceMinor: number } | null {
   const candidates: Array<{ campaign: FlashSaleCampaign; effectiveUnitPriceMinor: number }> = [];
   for (const c of campaigns) {
@@ -152,6 +168,7 @@ export function selectActiveOfferForProduct(
       basePriceMinor,
       c.discountType,
       c.discountValue,
+      currency,
     );
     candidates.push({ campaign: c, effectiveUnitPriceMinor });
   }
@@ -171,6 +188,160 @@ export function selectActiveOfferForProduct(
   });
 
   return candidates[0];
+}
+
+export interface PricedCartItemInput {
+  productId: string;
+  baseUnitPrice: number;
+  quantity: number;
+}
+
+export interface PricedCartItemResult {
+  productId: string;
+  quantity: number;
+  baseUnitPriceMinor: number;
+  effectiveUnitPriceMinor: number;
+  lineSubtotalMinor: number;
+  flashSaleId: string | null;
+  flashSaleDiscountMinor: number;
+}
+
+export interface CartPricingInput {
+  items: PricedCartItemInput[];
+  currency?: string;
+  campaigns?: FlashSaleCampaign[];
+  nowMs?: number;
+  coupon?: CouponDefinition | null;
+  couponStackingPolicy?: CouponStackingPolicy;
+  taxRate?: number;
+  shippingFee?: number;
+  freeShippingMin?: number;
+}
+
+export interface CartPricingResult {
+  currency: string;
+  exponent: 0 | 2;
+  itemCount: number;
+  items: PricedCartItemResult[];
+  baseSubtotalMinor: number;
+  flashSaleDiscountMinor: number;
+  subtotalMinor: number;
+  couponDiscountMinor: number;
+  shippingMinor: number;
+  taxMinor: number;
+  totalMinor: number;
+  stacking: StackingValidationResult;
+  subtotal: number;
+  discount: number;
+  shipping: number;
+  tax: number;
+  total: number;
+  couponCode: string | null;
+}
+
+/**
+ * Deterministic end-to-end integer minor-unit cart pricing combining flash sales,
+ * explicit coupon + flash-sale stacking validation, free-shipping thresholds, and half-up tax.
+ * Guarantees `totalMinor === subtotalMinor - couponDiscountMinor + shippingMinor + taxMinor` and `totalMinor >= 0`.
+ */
+export function priceCartWithFlashSalesAndCoupon(input: CartPricingInput): CartPricingResult {
+  const currency = String(input.currency ?? 'USD').trim().toUpperCase() || 'USD';
+  const exponent = currencyExponent(currency);
+  const campaigns = Array.isArray(input.campaigns) ? input.campaigns : [];
+  const nowMs = Number.isFinite(input.nowMs) ? Number(input.nowMs) : Date.now();
+  const rawTaxRate = input.taxRate ?? 0.08;
+  const taxRate = Number.isFinite(rawTaxRate) ? Math.max(0, rawTaxRate) : 0;
+  const shippingFeeMinor = Math.max(0, toMinorUnits(input.shippingFee ?? 9.99, currency));
+  const freeShippingMinMinor = Math.max(0, toMinorUnits(input.freeShippingMin ?? 100, currency));
+
+  const pricedItems: PricedCartItemResult[] = [];
+  let itemCount = 0;
+  let baseSubtotalMinor = 0;
+  let flashSaleDiscountMinor = 0;
+  let subtotalMinor = 0;
+  let flashSaleSubtotalMinor = 0;
+  let nonSaleSubtotalMinor = 0;
+  let hasFlashSaleItems = false;
+
+  for (const rawItem of input.items) {
+    const qty = Math.max(0, Math.floor(Number.isFinite(rawItem.quantity) ? rawItem.quantity : 0));
+    const baseUnitPriceMinor = Math.max(0, toMinorUnits(rawItem.baseUnitPrice, currency));
+    const activeOffer =
+      qty > 0 && campaigns.length > 0
+        ? selectActiveOfferForProduct(campaigns, rawItem.productId, baseUnitPriceMinor, nowMs, currency)
+        : null;
+    const effectiveUnitPriceMinor = activeOffer
+      ? Math.min(baseUnitPriceMinor, Math.max(0, activeOffer.effectiveUnitPriceMinor))
+      : baseUnitPriceMinor;
+    const unitDiscountMinor = Math.max(0, baseUnitPriceMinor - effectiveUnitPriceMinor);
+    const lineBaseMinor = baseUnitPriceMinor * qty;
+    const lineSubtotalMinor = effectiveUnitPriceMinor * qty;
+    const lineFlashDiscountMinor = unitDiscountMinor * qty;
+    const isFlashSale = Boolean(activeOffer && effectiveUnitPriceMinor < baseUnitPriceMinor && qty > 0);
+
+    pricedItems.push({
+      productId: rawItem.productId,
+      quantity: qty,
+      baseUnitPriceMinor,
+      effectiveUnitPriceMinor,
+      lineSubtotalMinor,
+      flashSaleId: isFlashSale && activeOffer ? activeOffer.campaign.id : null,
+      flashSaleDiscountMinor: lineFlashDiscountMinor,
+    });
+
+    itemCount += qty;
+    baseSubtotalMinor += lineBaseMinor;
+    flashSaleDiscountMinor += lineFlashDiscountMinor;
+    subtotalMinor += lineSubtotalMinor;
+    if (isFlashSale) {
+      hasFlashSaleItems = true;
+      flashSaleSubtotalMinor += lineSubtotalMinor;
+    } else {
+      nonSaleSubtotalMinor += lineSubtotalMinor;
+    }
+  }
+
+  const stacking = validateCouponFlashSaleStacking({
+    subtotalMinor,
+    flashSaleSubtotalMinor,
+    nonSaleSubtotalMinor,
+    hasFlashSaleItems,
+    coupon: input.coupon ?? null,
+    currency,
+    policy: input.couponStackingPolicy,
+  });
+
+  const couponDiscountMinor = stacking.applied ? stacking.couponDiscountMinor : 0;
+  const discountedSubMinor = Math.max(0, subtotalMinor - couponDiscountMinor);
+  const shippingMinor =
+    subtotalMinor === 0
+      ? 0
+      : discountedSubMinor >= freeShippingMinMinor
+        ? 0
+        : shippingFeeMinor;
+  const taxMinor = Math.max(0, roundHalfUpRatio(discountedSubMinor, taxRate, 1));
+  const totalMinor = Math.max(0, discountedSubMinor + shippingMinor + taxMinor);
+
+  return {
+    currency,
+    exponent,
+    itemCount,
+    items: pricedItems,
+    baseSubtotalMinor,
+    flashSaleDiscountMinor,
+    subtotalMinor,
+    couponDiscountMinor,
+    shippingMinor,
+    taxMinor,
+    totalMinor,
+    stacking,
+    subtotal: fromMinorUnits(subtotalMinor, currency),
+    discount: fromMinorUnits(couponDiscountMinor, currency),
+    shipping: fromMinorUnits(shippingMinor, currency),
+    tax: fromMinorUnits(taxMinor, currency),
+    total: fromMinorUnits(totalMinor, currency),
+    couponCode: stacking.applied && input.coupon ? input.coupon.code.trim().toUpperCase() : null,
+  };
 }
 
 /**
