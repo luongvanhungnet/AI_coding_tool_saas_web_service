@@ -2124,3 +2124,214 @@ describe('packages/core — template lockfile verification (verifyTemplateLock)'
     expect(() => verifyTemplateLock(exec.project, pollutedLock, reg)).toThrow(/Forbidden prototype key/);
   });
 });
+
+describe('packages/core — relevant-template retriever determinism, alias boost & budget cap (T27)', () => {
+  function makeTemplate(
+    id: string,
+    overrides: Partial<{
+      name: string;
+      category: any;
+      description: string;
+      tags: string[];
+      aliases: string[];
+      properties: Record<string, any>;
+    }> = {},
+  ): TemplateDefinition<string> {
+    return {
+      manifest: {
+        id,
+        name: overrides.name ?? id,
+        category: overrides.category ?? 'UI',
+        description: overrides.description ?? `Description for ${id}`,
+        version: '1.0.0',
+        platforms: ['web', 'android'],
+        dependencies: ['react'],
+        tags: overrides.tags,
+        aliases: overrides.aliases,
+        isContainer: (overrides.category ?? 'UI') === 'Layout',
+        properties: overrides.properties ?? {
+          label: { type: 'string', label: 'Label', default: 'Default' },
+        },
+      },
+      render: () => id,
+    };
+  }
+
+  it('breaks score ties deterministically by template ID ascending regardless of registration order', () => {
+    const ids = [
+      'custom.zeta',
+      'custom.alpha',
+      'custom.beta',
+      'custom.alpha_2',
+      'custom.alpha-1',
+    ];
+    const regForward = new TemplateRegistry<string>();
+    const regReverse = new TemplateRegistry<string>();
+
+    for (const id of ids) {
+      regForward.register(
+        makeTemplate(id, {
+          name: 'Shared Widget',
+          description: 'Identical widget description for tie testing',
+          properties: {
+            zProp: { type: 'string', label: 'Z', default: 'z' },
+            aProp: { type: 'string', label: 'A', default: 'a' },
+          },
+        }),
+      );
+    }
+    for (const id of [...ids].reverse()) {
+      regReverse.register(
+        makeTemplate(id, {
+          name: 'Shared Widget',
+          description: 'Identical widget description for tie testing',
+          properties: {
+            aProp: { type: 'string', label: 'A', default: 'a' },
+            zProp: { type: 'string', label: 'Z', default: 'z' },
+          },
+        }),
+      );
+    }
+
+    const resForward = retrieveRelevantTemplates('Add a shared widget', regForward, { maxResults: 10 });
+    const resReverse = retrieveRelevantTemplates('Add a shared widget', regReverse, { maxResults: 10 });
+
+    // Strict ASCII code-unit ascending order: '-' (45) < 'a' (97), 'a' (97) > '_' (95) -> wait:
+    // Verify exact ASCII ascending order of tied IDs
+    const expectedAsciiOrder = [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    expect(resForward.map((t) => t.id)).toEqual(expectedAsciiOrder);
+    expect(resReverse).toEqual(resForward);
+
+    // Repeated calls are 100% deterministic
+    expect(JSON.stringify(retrieveRelevantTemplates('Add a shared widget', regForward, { maxResults: 10 }))).toBe(
+      JSON.stringify(resForward),
+    );
+  });
+
+  it('boosts exact template ID, exact alias, and tag matches ahead of generic candidates', () => {
+    const reg = createTestRegistry();
+    reg.registerMany([
+      makeTemplate('auth.protected_section', {
+        name: 'Protected Section',
+        category: 'Auth',
+        description: 'Restricts visibility to signed-in users',
+        aliases: ['auth.gate', 'auth.guard'],
+        tags: ['rbac', 'security'],
+      }),
+      makeTemplate('business.expense_tracker', {
+        name: 'Expense Tracker',
+        category: 'Business',
+        description: 'Tracks daily expenses and categories',
+        tags: ['budget', 'spending'],
+      }),
+      makeTemplate('project.starter_store', {
+        name: 'Starter Store',
+        category: 'CompleteProject',
+        description: 'Complete starter project',
+        aliases: ['starter.store'],
+      }),
+    ]);
+
+    // Exact alias hit ("form.expense") boosts data.crud_form above business.expense_tracker & layout basics
+    const aliasHit = retrieveRelevantTemplates('Add form.expense to capture entries', reg, { maxResults: 3 });
+    expect(aliasHit[0].id).toBe('data.crud_form');
+
+    // Case-insensitive + version-suffixed alias hit ("Auth.Gate@1.0.0") boosts auth.protected_section to #1
+    const versionedAliasHit = retrieveRelevantTemplates('Wrap page with Auth.Gate@1.0.0', reg, { maxResults: 3 });
+    expect(versionedAliasHit[0].id).toBe('auth.protected_section');
+
+    // Exact canonical ID hit outranks exact alias hit when both appear in the same query
+    const idVsAlias = retrieveRelevantTemplates('Combine chart.pie with navigation.sidebar', reg, { maxResults: 3 });
+    expect(idVsAlias[0].id).toBe('chart.pie');
+    expect(idVsAlias[1].id).toBe('layout.sidebar');
+
+    // Tag match boosts matching template cleanly
+    const tagHit = retrieveRelevantTemplates('Need rbac access control', reg, { maxResults: 3 });
+    expect(tagHit[0].id).toBe('auth.protected_section');
+
+    // CompleteProject manifests remain excluded even when explicitly named
+    const excludedComplete = retrieveRelevantTemplates('project.starter_store starter.store', reg, { maxResults: 20 });
+    expect(excludedComplete.some((t) => t.id === 'project.starter_store')).toBe(false);
+  });
+
+  it('falls back deterministically on empty or punctuation-only queries', () => {
+    const reg = createTestRegistry();
+    const emptyRes = retrieveRelevantTemplates('', reg, { maxResults: 10 });
+    const whitespaceRes = retrieveRelevantTemplates('   \t\n  ', reg, { maxResults: 10 });
+    const punctRes = retrieveRelevantTemplates('!!! ??? ---', reg, { maxResults: 10 });
+
+    // Core layout/UI basics come first in ascending ID order, followed by remaining templates in ascending ID order
+    expect(emptyRes.map((t) => t.id)).toEqual([
+      'layout.card',
+      'layout.sidebar',
+      'ui.button',
+      'business.summary_card',
+      'chart.pie',
+      'data.crud_form',
+      'data.table',
+    ]);
+    expect(whitespaceRes).toEqual(emptyRes);
+    expect(punctRes).toEqual(emptyRes);
+
+    // Registry with no CORE_LAYOUT_BASICS still falls back cleanly by ID ascending
+    const customReg = new TemplateRegistry<string>();
+    customReg.registerMany([
+      makeTemplate('z.panel'),
+      makeTemplate('a.panel'),
+      makeTemplate('m.panel'),
+    ]);
+    expect(retrieveRelevantTemplates('', customReg, { maxResults: 2 }).map((t) => t.id)).toEqual([
+      'a.panel',
+      'm.panel',
+    ]);
+  });
+
+  it('enforces maxResults and maxPromptChars budget caps strictly and monotonically', () => {
+    const reg = new TemplateRegistry<string>();
+    for (let i = 1; i <= 8; i++) {
+      reg.register(
+        makeTemplate(`widget.item_${i}`, {
+          name: `Widget ${i}`,
+          description: `Detailed widget description ${'x'.repeat(80)} #${i}`,
+          properties: {
+            title: { type: 'string', label: 'Title', default: `Widget ${i}` },
+            variant: { type: 'select', label: 'Variant', default: 'primary', options: ['primary', 'secondary'] },
+          },
+        }),
+      );
+    }
+
+    // maxResults cap (both object options and backward-compatible numeric arg)
+    expect(retrieveRelevantTemplates('widget', reg, { maxResults: 3 })).toHaveLength(3);
+    expect(retrieveRelevantTemplates('widget', reg, 3)).toHaveLength(3);
+    expect(retrieveRelevantTemplates('widget', reg, { maxResults: 0 })).toEqual([]);
+    expect(retrieveRelevantTemplates('widget', reg, -2)).toEqual([]);
+
+    // Measure serialized sizes for exact budget truncation assertions
+    const full = retrieveRelevantTemplates('widget', reg, { maxResults: 8, maxPromptChars: 100_000 });
+    expect(full).toHaveLength(8);
+    const twoItemsBudget = JSON.stringify(full.slice(0, 2)).length;
+    const threeItemsBudget = JSON.stringify(full.slice(0, 3)).length;
+
+    // Exact budget for 2 items returns exactly 2 items
+    const exactTwo = retrieveRelevantTemplates('widget', reg, { maxResults: 8, maxPromptChars: twoItemsBudget });
+    expect(exactTwo).toEqual(full.slice(0, 2));
+    expect(JSON.stringify(exactTwo).length).toBeLessThanOrEqual(twoItemsBudget);
+
+    // Budget one char below 3 items still truncates cleanly to 2 items (strict prefix)
+    const underThree = retrieveRelevantTemplates('widget', reg, { maxResults: 8, maxPromptChars: threeItemsBudget - 1 });
+    expect(underThree).toEqual(full.slice(0, 2));
+    expect(JSON.stringify(underThree).length).toBeLessThanOrEqual(threeItemsBudget - 1);
+
+    // Budget at 3 items returns 3 items (monotonic prefix property)
+    const exactThree = retrieveRelevantTemplates('widget', reg, { maxResults: 8, maxPromptChars: threeItemsBudget });
+    expect(exactThree).toEqual(full.slice(0, 3));
+    expect(JSON.stringify(exactThree).length).toBeLessThanOrEqual(threeItemsBudget);
+
+    // Budget smaller than a single template returns empty list without violating budget
+    const tiny = retrieveRelevantTemplates('widget', reg, { maxResults: 8, maxPromptChars: 20 });
+    expect(tiny).toEqual([]);
+    const zeroBudget = retrieveRelevantTemplates('widget', reg, { maxResults: 8, maxPromptChars: 0 });
+    expect(zeroBudget).toEqual([]);
+  });
+});

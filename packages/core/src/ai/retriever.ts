@@ -15,6 +15,16 @@ export interface CompactTemplateSpec {
   }>;
 }
 
+export const DEFAULT_RETRIEVER_MAX_RESULTS = 18;
+export const DEFAULT_RETRIEVER_MAX_PROMPT_CHARS = 16_000;
+
+export interface RetrieveTemplatesOptions {
+  /** Maximum number of templates to return. Defaults to 18. */
+  maxResults?: number;
+  /** Maximum serialized JSON character budget for the returned template specs. Defaults to 16000. */
+  maxPromptChars?: number;
+}
+
 const DOMAIN_KEYWORDS: Record<string, string[]> = {
   expense: ['business.expense_tracker', 'business.summary_card', 'chart.pie', 'chart.bar', 'data.table', 'data.crud_form', 'data.csv_export', 'business.category_manager'],
   income: ['business.income_tracker', 'business.summary_card', 'chart.line', 'chart.bar', 'business.transaction_history'],
@@ -82,28 +92,156 @@ const CORE_LAYOUT_BASICS = [
   'ui.button',
 ];
 
+function compareAscii(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function normalizeOptions(
+  limitOrOptions: number | RetrieveTemplatesOptions | undefined,
+): { maxResults: number; maxPromptChars: number } {
+  if (typeof limitOrOptions === 'number') {
+    return {
+      maxResults: Number.isFinite(limitOrOptions)
+        ? Math.max(0, Math.floor(limitOrOptions))
+        : DEFAULT_RETRIEVER_MAX_RESULTS,
+      maxPromptChars: DEFAULT_RETRIEVER_MAX_PROMPT_CHARS,
+    };
+  }
+
+  const rawMaxResults = limitOrOptions?.maxResults;
+  const rawMaxPromptChars = limitOrOptions?.maxPromptChars;
+
+  const maxResults =
+    rawMaxResults === undefined
+      ? DEFAULT_RETRIEVER_MAX_RESULTS
+      : Number.isFinite(rawMaxResults)
+        ? Math.max(0, Math.floor(rawMaxResults))
+        : DEFAULT_RETRIEVER_MAX_RESULTS;
+
+  const maxPromptChars =
+    rawMaxPromptChars === undefined
+      ? DEFAULT_RETRIEVER_MAX_PROMPT_CHARS
+      : rawMaxPromptChars === Number.POSITIVE_INFINITY
+        ? Number.POSITIVE_INFINITY
+        : Number.isFinite(rawMaxPromptChars)
+          ? Math.max(0, Math.floor(rawMaxPromptChars))
+          : DEFAULT_RETRIEVER_MAX_PROMPT_CHARS;
+
+  return { maxResults, maxPromptChars };
+}
+
+function extractQueryTokens(instruction: string): {
+  lower: string;
+  exactTokens: Set<string>;
+  words: string[];
+  wordsSet: Set<string>;
+} {
+  const normalized = typeof instruction === 'string' ? instruction.trim() : '';
+  const lower = normalized.toLowerCase();
+
+  const exactTokens = new Set<string>();
+  const rawIdentifiers = lower.match(/[a-z0-9][a-z0-9_.-]*(?:@[a-z0-9_.-]+)?/g) || [];
+  for (const rawToken of rawIdentifiers) {
+    const cleaned = rawToken.replace(/[.-]+$/g, '');
+    if (!cleaned) continue;
+    exactTokens.add(cleaned);
+    const atIndex = cleaned.indexOf('@');
+    if (atIndex > 0) {
+      const base = cleaned.slice(0, atIndex).replace(/[.-]+$/g, '');
+      if (base) exactTokens.add(base);
+    }
+  }
+
+  const words = Array.from(
+    new Set(lower.split(/[^a-z0-9_]+/).filter((w) => w.length >= 2)),
+  );
+  const wordsSet = new Set(words);
+
+  return { lower, exactTokens, words, wordsSet };
+}
+
+function toCompactTemplateSpec(manifest: TemplateManifest): CompactTemplateSpec {
+  const properties = Object.entries(manifest.properties)
+    .sort(([a], [b]) => compareAscii(a, b))
+    .map(([name, schema]) => ({
+      name,
+      type: schema.type,
+      default: schema.default,
+      ...(schema.options ? { options: [...schema.options] } : {}),
+    }));
+
+  return {
+    id: manifest.id,
+    name: manifest.name,
+    category: manifest.category,
+    description: manifest.description,
+    isContainer: Boolean(manifest.isContainer),
+    properties,
+  };
+}
+
 export function retrieveRelevantTemplates<RenderResult>(
   instruction: string,
   registry: TemplateRegistry<RenderResult>,
-  limit = 18,
+  limitOrOptions: number | RetrieveTemplatesOptions = DEFAULT_RETRIEVER_MAX_RESULTS,
 ): CompactTemplateSpec[] {
-  const lower = instruction.toLowerCase();
-  const words = lower.split(/[^a-z0-9_]+/).filter((w) => w.length >= 2);
+  const { maxResults, maxPromptChars } = normalizeOptions(limitOrOptions);
+  if (maxResults === 0 || maxPromptChars < 2) {
+    return [];
+  }
+
+  const { lower, exactTokens, words, wordsSet } = extractQueryTokens(instruction);
+  const exactTokenList = Array.from(exactTokens);
+
+  // Pre-resolve any alias tokens through the registry once per call
+  const aliasResolvedTargets = new Set<string>();
+  for (const token of exactTokenList) {
+    const canonical = registry.resolveId(token);
+    if (canonical && canonical.toLowerCase() !== token) {
+      aliasResolvedTargets.add(canonical.toLowerCase());
+    }
+  }
+
   const manifests = registry.listManifests().filter((m) => m.category !== 'CompleteProject');
 
   const scored: Array<{ manifest: TemplateManifest; score: number }> = manifests.map((m) => {
     let score = 0;
-    const haystack = `${m.id} ${m.name} ${m.category} ${m.description} ${(m.tags || []).join(' ')}`.toLowerCase();
+    const idLower = m.id.toLowerCase();
+    const nameLower = m.name.toLowerCase();
+    const aliasesLower = (m.aliases || []).map((a) => a.toLowerCase());
+    const tagsLower = (m.tags || []).map((t) => t.toLowerCase());
+    const tagsSet = new Set(tagsLower);
+    const aliasesText = aliasesLower.join(' ');
+    const haystack = `${idLower} ${nameLower} ${m.category.toLowerCase()} ${m.description.toLowerCase()} ${tagsLower.join(' ')} ${aliasesText}`;
 
+    // Strong boost for exact canonical template ID and exact alias references
+    if (exactTokens.has(idLower)) {
+      score += 100;
+    }
+    if (aliasesLower.some((alias) => exactTokens.has(alias)) || aliasResolvedTargets.has(idLower)) {
+      score += 80;
+    }
+
+    // Exact tag matches
+    for (const tag of tagsSet) {
+      if (exactTokens.has(tag) || wordsSet.has(tag)) {
+        score += 8;
+      }
+    }
+
+    // Token matches across ID, name, aliases, and full metadata haystack
     for (const w of words) {
-      if (m.id.toLowerCase().includes(w)) score += 6;
-      if (m.name.toLowerCase().includes(w)) score += 5;
+      if (idLower.includes(w)) score += 6;
+      if (nameLower.includes(w)) score += 5;
+      if (aliasesLower.some((alias) => alias.includes(w))) score += 4;
       if (haystack.includes(w)) score += 2;
     }
 
-    for (const [kw, boostedIds] of Object.entries(DOMAIN_KEYWORDS)) {
-      if (lower.includes(kw) && boostedIds.includes(m.id)) {
-        score += 10;
+    if (lower.length > 0) {
+      for (const [kw, boostedIds] of Object.entries(DOMAIN_KEYWORDS)) {
+        if (lower.includes(kw) && boostedIds.includes(m.id)) {
+          score += 10;
+        }
       }
     }
 
@@ -114,18 +252,27 @@ export function retrieveRelevantTemplates<RenderResult>(
     return { manifest: m, score };
   });
 
-  scored.sort((a, b) => b.score - a.score || a.manifest.id.localeCompare(b.manifest.id));
-  return scored.slice(0, limit).map(({ manifest }) => ({
-    id: manifest.id,
-    name: manifest.name,
-    category: manifest.category,
-    description: manifest.description,
-    isContainer: Boolean(manifest.isContainer),
-    properties: Object.entries(manifest.properties).map(([name, schema]) => ({
-      name,
-      type: schema.type,
-      default: schema.default,
-      ...(schema.options ? { options: schema.options } : {}),
-    })),
-  }));
+  scored.sort((a, b) => b.score - a.score || compareAscii(a.manifest.id, b.manifest.id));
+
+  const selected: CompactTemplateSpec[] = [];
+  let usedChars = 2; // Serialized JSON array brackets: "[]"
+
+  for (const { manifest } of scored) {
+    if (selected.length >= maxResults) {
+      break;
+    }
+
+    const spec = toCompactTemplateSpec(manifest);
+    const specChars = JSON.stringify(spec).length;
+    const addedChars = (selected.length > 0 ? 1 : 0) + specChars;
+
+    if (usedChars + addedChars > maxPromptChars) {
+      break;
+    }
+
+    selected.push(spec);
+    usedChars += addedChars;
+  }
+
+  return selected;
 }
