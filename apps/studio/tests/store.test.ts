@@ -559,3 +559,21 @@ describe('apps/studio useStudioStore undo/redo, selection reset, commands & dirt
     expect(localStorageMock.getItem(previewKey)).toBe(operationalState);
   });
 });
+
+it('validates seed imports before mutating the project', async () => {
+  const { parseSeedImport } = await import('../src/components/DataManager');
+  expect(parseSeedImport('[{"id":"one","title":"Sample"}]', 'json')).toEqual([{ id: 'one', title: 'Sample' }]);
+  expect(parseSeedImport('id,title\none,"Sample, Inc."', 'csv')).toEqual([{ id: 'one', title: 'Sample, Inc.' }]);
+  expect(() => parseSeedImport('{"id":"one"}', 'json')).toThrow(/array/);
+  expect(() => parseSeedImport('[null]', 'json')).toThrow(/object/);
+  expect(() => parseSeedImport('[{"__proto__":{}}]', 'json')).toThrow(/Forbidden prototype key/);
+  expect(() => parseSeedImport('id,title\none', 'csv')).toThrow(/columns/);
+  expect(() => parseSeedImport(' '.repeat(1024 * 1024 + 1), 'json')).toThrow(/1 MiB/);
+});
+
+it('formats command lint feedback with the source line and rule code', async () => {
+  const { checkCommandScript } = await import('../src/components/CommandEditor');
+  expect(checkCommandScript('UNKNOWN_COMMAND').errors).toEqual([
+    expect.stringMatching(/^Line 1 \[DSL_SYNTAX_ERROR\]/),
+  ]);
+});

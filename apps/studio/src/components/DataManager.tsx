@@ -1,8 +1,47 @@
 import React, { useState } from 'react';
 import { Database, Download, Plus, Trash2 } from 'lucide-react';
-import type { FieldType } from '@templateforge/core';
+import { assertSafeObject, parseCsvText, sanitizeCsvCell, type FieldType } from '@templateforge/core';
 import { useStudioStore } from '../store/useStudioStore';
 import { downloadTextFile } from '../utils/download';
+
+const MAX_IMPORT_BYTES = 1024 * 1024;
+const MAX_IMPORT_ROWS = 1000;
+
+export function parseSeedImport(text: string, format: 'json' | 'csv'): Record<string, unknown>[] {
+  if (new TextEncoder().encode(text).byteLength > MAX_IMPORT_BYTES) {
+    throw new Error('The import limit is 1 MiB.');
+  }
+
+  let data: unknown;
+  if (format === 'json') {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new Error('Could not parse JSON.');
+    }
+  } else {
+    const [header, ...rows] = parseCsvText(text.replace(/^\uFEFF/, ''));
+    const fields = header?.map(field => field.trim());
+    if (!fields?.length || fields.some(field => !field) || new Set(fields).size !== fields.length) {
+      throw new Error('CSV must have unique, nonempty column names.');
+    }
+    data = rows.map((row, index) => {
+      if (row.length !== fields.length) throw new Error(`CSV row ${index + 2} must have ${fields.length} columns.`);
+      return Object.fromEntries(fields.map((field, column) => [field, row[column]]));
+    });
+  }
+
+  if (!Array.isArray(data) || data.length === 0 || data.length > MAX_IMPORT_ROWS) {
+    throw new Error(`Expected an array of 1 to ${MAX_IMPORT_ROWS} records.`);
+  }
+  return data.map((record: unknown, index) => {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+      throw new Error(`Record ${index + 1} must be an object.`);
+    }
+    assertSafeObject(record, `Record ${index + 1}`);
+    return record as Record<string, unknown>;
+  });
+}
 
 export const DataManager: React.FC = () => {
   const { history, dispatchCommands, commitProjectUpdate, notify } = useStudioStore();
@@ -13,6 +52,7 @@ export const DataManager: React.FC = () => {
   const [newFieldType, setNewFieldType] = useState<FieldType>('string');
   const [newFieldRequired, setNewFieldRequired] = useState(false);
   const [newFieldOptions, setNewFieldOptions] = useState('Option A,Option B');
+  const [importError, setImportError] = useState('');
   const [newRowDraft, setNewRowDraft] = useState<Record<string, unknown>>({});
 
   const activeCol =
@@ -91,10 +131,35 @@ export const DataManager: React.FC = () => {
     if (!activeCol) return;
     const headers = activeCol.fields.map((f) => f.name);
     const lines = [
-      headers.join(','),
-      ...activeCol.seedData.map((r) => headers.map((h) => JSON.stringify(r[h] ?? '')).join(',')),
+      headers.map(sanitizeCsvCell).join(','),
+      ...activeCol.seedData.map((r) => headers.map((h) => sanitizeCsvCell(r[h])).join(',')),
     ];
     downloadTextFile(`${activeCol.id}-seed.csv`, lines.join('\n'), 'text/csv');
+  };
+
+  const importSeedFile = async (file: File, collectionId: string) => {
+    setImportError('');
+    try {
+      if (file.size > MAX_IMPORT_BYTES) throw new Error('The import limit is 1 MiB.');
+      const records = parseSeedImport(await file.text(), /\.csv$/i.test(file.name) ? 'csv' : 'json');
+      const current = useStudioStore.getState().history.present;
+      if (current.id !== project.id) throw new Error('The active project changed while reading the file.');
+      if (!current.collections.some((item) => item.id === collectionId)) throw new Error('The collection was removed.');
+      commitProjectUpdate((draft) => {
+        const collection = draft.collections.find((item) => item.id === collectionId);
+        if (!collection) return;
+        const ids = new Set(collection.seedData.map((row) => String(row.id)));
+        const additions = records.map((record, index) => {
+          const id = String(record.id ?? crypto.randomUUID());
+          if (ids.has(id)) throw new Error(`Record ${index + 1} has a duplicate ID.`);
+          ids.add(id);
+          return { ...record, id };
+        });
+        collection.seedData.push(...additions);
+      });
+    } catch (error) {
+      setImportError(error instanceof Error ? error.message : 'Could not import records.');
+    }
   };
 
   return (
@@ -236,6 +301,22 @@ export const DataManager: React.FC = () => {
 
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
             <h3 className="text-sm font-bold text-white">Seed Records ({activeCol.seedData.length})</h3>
+            <label className="text-xs text-slate-300">
+              Import JSON or CSV
+              <input
+                type="file"
+                accept=".json,.csv"
+                className="ml-2 text-xs"
+                onChange={(event) => {
+                  const input = event.currentTarget;
+                  const file = input.files?.[0];
+                  input.value = '';
+                  if (file) void importSeedFile(file, activeCol.id);
+                }}
+              />
+            </label>
+            {importError && <p role="alert" className="text-xs text-red-300">{importError}</p>}
+
             <form onSubmit={handleAddSeedRow} className="flex flex-wrap gap-2">
               {activeCol.fields
                 .filter((f) => f.name !== 'id')

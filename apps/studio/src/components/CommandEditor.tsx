@@ -1,8 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { BookOpen, CheckCircle2, Play, RefreshCw } from 'lucide-react';
-import { formatCommandMarkdown, projectToCommandText } from '@templateforge/core';
+import { formatCommandMarkdown, lintCommandScript, projectToCommandText, type LintDiagnostic } from '@templateforge/core';
+import { defaultRegistry } from '@templateforge/templates';
 import ecommerceExample from '../../../../examples/ecommerce.dsl.md?raw';
 import { useStudioStore } from '../store/useStudioStore';
+
+export function checkCommandScript(text: string) {
+  const { errors, warnings } = lintCommandScript(text, defaultRegistry);
+  const format = ({ line, code, message }: LintDiagnostic) => `Line ${line} [${code}] ${message}`;
+  return { errors: errors.map(format), warnings: warnings.map(format) };
+}
 
 export const CommandEditor: React.FC = () => {
   const { history, applyCommandScript } = useStudioStore();
@@ -10,15 +17,18 @@ export const CommandEditor: React.FC = () => {
 
   const [text, setText] = useState(() => projectToCommandText(project));
   const [errors, setErrors] = useState<string[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [showRef, setShowRef] = useState(false);
 
   useEffect(() => {
     setText(projectToCommandText(project));
+    setWarnings([]);
   }, [project]);
 
   const handleApply = () => {
-    const res = applyCommandScript(text);
-    setErrors(res.errors);
+    const result = checkCommandScript(text);
+    setWarnings(result.warnings);
+    setErrors(result.errors.length ? result.errors : applyCommandScript(text).errors);
   };
 
   return (
@@ -95,6 +105,12 @@ export const CommandEditor: React.FC = () => {
         </div>
       )}
 
+      {warnings.length > 0 && (
+        <ul aria-label="Validation warnings" className="text-xs text-amber-300">
+          {warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+        </ul>
+      )}
+
       {showRef && (
         <pre className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-[11px] text-slate-300 overflow-x-auto">
 {`CREATE_APP "Expense Manager"
@@ -127,7 +143,7 @@ FIELD title string REQUIRED`}
         <textarea
           data-testid="command-script-textarea"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => { setText(e.target.value); setErrors([]); setWarnings([]); }}
           spellCheck={false}
           className="flex-1 p-3 bg-transparent text-slate-100 font-mono text-xs leading-5 outline-none resize-none"
         />

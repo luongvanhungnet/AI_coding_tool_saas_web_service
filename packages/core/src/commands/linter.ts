@@ -58,7 +58,7 @@ function locateCommands(script: string, expected: number): number[] {
   return found.length === expected ? found : Array.from({ length: expected }, (_, n) => found[n] ?? 1);
 }
 
-export function lintCommandScript(script: string, registry: TemplateRegistry): LintResult {
+export function lintCommandScript<T>(script: string, registry: TemplateRegistry<T>): LintResult {
   const errors: LintDiagnostic[] = [];
   const warnings: LintDiagnostic[] = [];
 
