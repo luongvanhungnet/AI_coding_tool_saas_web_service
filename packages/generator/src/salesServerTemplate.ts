@@ -1,4 +1,122 @@
+export const INVALID_ORDER_TRANSITION_CODE = 'INVALID_ORDER_TRANSITION' as const;
+
+export const ALLOWED_ORDER_TRANSITIONS = Object.freeze({
+  pending: Object.freeze(['paid', 'processing', 'cancelled', 'expired'] as const),
+  paid: Object.freeze(['processing', 'shipped', 'refunded'] as const),
+  processing: Object.freeze(['shipped', 'cancelled'] as const),
+  shipped: Object.freeze(['delivered', 'refunded'] as const),
+  delivered: Object.freeze([] as const),
+  cancelled: Object.freeze([] as const),
+  expired: Object.freeze([] as const),
+  refunded: Object.freeze([] as const),
+});
+
+export type OrderLifecycleStatus = keyof typeof ALLOWED_ORDER_TRANSITIONS;
+
+export const TERMINAL_ORDER_STATUSES = Object.freeze([
+  'delivered',
+  'cancelled',
+  'expired',
+  'refunded',
+] as const);
+
+export const RESTOCK_ORDER_STATUSES = Object.freeze([
+  'cancelled',
+  'expired',
+  'refunded',
+] as const);
+
 export const GENERATED_SALES_SERVER_MJS = String.raw`import crypto from 'node:crypto';
+
+export const INVALID_ORDER_TRANSITION_CODE = 'INVALID_ORDER_TRANSITION';
+
+export const ALLOWED_ORDER_TRANSITIONS = Object.freeze({
+  pending: Object.freeze(['paid', 'processing', 'cancelled', 'expired']),
+  paid: Object.freeze(['processing', 'shipped', 'refunded']),
+  processing: Object.freeze(['shipped', 'cancelled']),
+  shipped: Object.freeze(['delivered', 'refunded']),
+  delivered: Object.freeze([]),
+  cancelled: Object.freeze([]),
+  expired: Object.freeze([]),
+  refunded: Object.freeze([]),
+});
+
+export const TERMINAL_ORDER_STATUSES = Object.freeze(['delivered', 'cancelled', 'expired', 'refunded']);
+export const RESTOCK_ORDER_STATUSES = Object.freeze(['cancelled', 'expired', 'refunded']);
+
+const ORDER_STATUS_DISPLAY = Object.freeze({
+  pending: 'Pending',
+  paid: 'Paid',
+  processing: 'Processing',
+  shipped: 'Shipped',
+  delivered: 'Delivered',
+  cancelled: 'Cancelled',
+  expired: 'Expired',
+  refunded: 'Refunded',
+});
+
+const RESTOCK_STATUS_SET = new Set(RESTOCK_ORDER_STATUSES);
+
+export function normalizeOrderStatus(raw) {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(ALLOWED_ORDER_TRANSITIONS, key) ? key : null;
+}
+
+export function formatOrderStatus(raw) {
+  const key = normalizeOrderStatus(raw);
+  return key ? ORDER_STATUS_DISPLAY[key] : null;
+}
+
+export function isTerminalOrderStatus(raw) {
+  const key = normalizeOrderStatus(raw);
+  return key !== null && ALLOWED_ORDER_TRANSITIONS[key].length === 0;
+}
+
+export function canTransitionOrderStatus(fromStatus, toStatus) {
+  const from = normalizeOrderStatus(fromStatus);
+  const to = normalizeOrderStatus(toStatus);
+  if (!from || !to) return false;
+  return ALLOWED_ORDER_TRANSITIONS[from].includes(to);
+}
+
+export function validateOrderTransition(fromStatus, toStatus) {
+  const from = normalizeOrderStatus(fromStatus);
+  const to = normalizeOrderStatus(toStatus);
+  if (!to) {
+    return { ok: false, status: 400, code: 'INVALID_ORDER_STATUS', error: 'Invalid order status.' };
+  }
+  if (!from) {
+    return {
+      ok: false,
+      status: 409,
+      code: INVALID_ORDER_TRANSITION_CODE,
+      error: 'Order has an unrecognized current status.',
+      from: String(fromStatus ?? ''),
+      to,
+      allowed: [],
+    };
+  }
+  const allowed = ALLOWED_ORDER_TRANSITIONS[from];
+  if (!allowed.includes(to)) {
+    return {
+      ok: false,
+      status: 409,
+      code: INVALID_ORDER_TRANSITION_CODE,
+      error: 'Cannot transition order from "' + ORDER_STATUS_DISPLAY[from] + '" to "' + ORDER_STATUS_DISPLAY[to] + '".',
+      from,
+      to,
+      allowed: [...allowed],
+    };
+  }
+  return {
+    ok: true,
+    from,
+    to,
+    canonicalStatus: ORDER_STATUS_DISPLAY[to],
+    shouldRestock: RESTOCK_STATUS_SET.has(to),
+  };
+}
 
 function toMinorUnits(amount) {
   const n = Number(amount || 0);
@@ -80,6 +198,22 @@ export function aggregateCheckoutItems(rawItems) {
   return { ok: true, items: Array.from(byProduct.values()) };
 }
 
+export function ensureOrderLifecycleSchema(db) {
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS order_lifecycle (' +
+      'id TEXT PRIMARY KEY,' +
+      "status TEXT NOT NULL CHECK (status IN ('pending', 'paid', 'processing', 'shipped', 'delivered', 'cancelled', 'expired', 'refunded'))," +
+      "payment_method TEXT NOT NULL DEFAULT 'Cash on Delivery'," +
+      "items_snapshot_json TEXT NOT NULL DEFAULT '[]'," +
+      'expires_at TEXT,' +
+      'restocked_at TEXT,' +
+      'created_at TEXT NOT NULL,' +
+      'updated_at TEXT NOT NULL' +
+    ');' +
+    'CREATE INDEX IF NOT EXISTS idx_order_lifecycle_status_expires ON order_lifecycle (status, expires_at);',
+  );
+}
+
 export function ensureSalesSchema(db) {
   db.exec(
     'CREATE TABLE IF NOT EXISTS flash_sales (' +
@@ -111,6 +245,7 @@ export function ensureSalesSchema(db) {
     'CREATE INDEX IF NOT EXISTS idx_flash_sale_allocations_order ON flash_sale_allocations (order_id);' +
     'CREATE INDEX IF NOT EXISTS idx_flash_sale_allocations_sale ON flash_sale_allocations (sale_id);',
   );
+  ensureOrderLifecycleSchema(db);
 }
 
 function compareDeterministicCandidates(a, b) {
@@ -155,7 +290,16 @@ function formatSaleRow(row, prod, nowMs) {
   };
 }
 
-export function createSalesService({ db, getProduct, listProducts, now = () => Date.now(), logAudit = () => {} }) {
+export function createSalesService({
+  db,
+  getProduct,
+  listProducts,
+  upsertProduct = null,
+  getOrder = null,
+  upsertOrder = null,
+  now = () => Date.now(),
+  logAudit = () => {},
+}) {
   ensureSalesSchema(db);
 
   function getNowMs() {
@@ -492,8 +636,366 @@ export function createSalesService({ db, getProduct, listProducts, now = () => D
     db.prepare("UPDATE flash_sale_allocations SET status = 'committed', updated_at = ? WHERE order_id = ? AND status = 'pending'").run(new Date(getNowMs()).toISOString(), orderId);
   }
 
+  function hasPaymentsTable() {
+    const row = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'payments'")
+      .get();
+    return Boolean(row);
+  }
+
+  function parseItemsSnapshotJson(rawJson) {
+    if (typeof rawJson !== 'string' || !rawJson.trim()) return [];
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map((item) => ({
+          productId: String(item?.productId ?? '').trim(),
+          quantity: Math.max(0, Math.floor(Number(item?.quantity || 0))),
+          stockField: item?.stockField === 'quantity' ? 'quantity' : 'stock',
+        }))
+        .filter((item) => item.productId && item.quantity > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  function extractOrderItemsSnapshot(order, lifecycleRow) {
+    const fromLifecycle = parseItemsSnapshotJson(lifecycleRow?.items_snapshot_json);
+    if (fromLifecycle.length > 0) return fromLifecycle;
+    if (hasPaymentsTable() && (lifecycleRow?.id || order?.id)) {
+      const paymentRow = db
+        .prepare('SELECT items_snapshot_json FROM payments WHERE order_id = ? LIMIT 1')
+        .get(String(lifecycleRow?.id || order?.id));
+      const fromPayment = parseItemsSnapshotJson(paymentRow?.items_snapshot_json);
+      if (fromPayment.length > 0) return fromPayment;
+    }
+    return parseItemsSnapshotJson(order?.itemsJson);
+  }
+
+  function formatOrderLifecycleRow(row) {
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      status: String(row.status),
+      paymentMethod: String(row.payment_method || 'Cash on Delivery'),
+      expiresAt: row.expires_at ? String(row.expires_at) : null,
+      restockedAt: row.restocked_at ? String(row.restocked_at) : null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  function getOrderLifecycle(orderId) {
+    const row = db.prepare('SELECT * FROM order_lifecycle WHERE id = ?').get(String(orderId));
+    return formatOrderLifecycleRow(row);
+  }
+
+  function registerOrderLifecycleInTx({
+    orderId,
+    status = 'Pending',
+    paymentMethod = 'Cash on Delivery',
+    itemsSnapshot = [],
+    expiresAt = null,
+    nowMs = getNowMs(),
+  }) {
+    const normalized = normalizeOrderStatus(status) || 'pending';
+    const nowIso = new Date(nowMs).toISOString();
+    const cleanSnapshot = Array.isArray(itemsSnapshot)
+      ? itemsSnapshot
+          .map((item) => ({
+            productId: String(item?.productId ?? '').trim(),
+            quantity: Math.max(0, Math.floor(Number(item?.quantity || 0))),
+            stockField: item?.stockField === 'quantity' ? 'quantity' : 'stock',
+          }))
+          .filter((item) => item.productId && item.quantity > 0)
+      : [];
+    db.prepare(
+      'INSERT OR IGNORE INTO order_lifecycle (' +
+        'id, status, payment_method, items_snapshot_json, expires_at, restocked_at, created_at, updated_at' +
+      ') VALUES (?, ?, ?, ?, ?, NULL, ?, ?)',
+    ).run(
+      String(orderId),
+      normalized,
+      String(paymentMethod || 'Cash on Delivery'),
+      JSON.stringify(cleanSnapshot),
+      expiresAt ? String(expiresAt) : null,
+      nowIso,
+      nowIso,
+    );
+    return getOrderLifecycle(orderId);
+  }
+
+  function ensureLifecycleRowInTx(orderId, order, nowIso) {
+    let row = db.prepare('SELECT * FROM order_lifecycle WHERE id = ?').get(String(orderId));
+    if (row) return row;
+    if (!order) return null;
+    const normalized = normalizeOrderStatus(order.status) || 'pending';
+    const snapshot = extractOrderItemsSnapshot(order, null);
+    let restockedAt = order.restockedAt ? String(order.restockedAt) : null;
+    if (!restockedAt && hasPaymentsTable()) {
+      const pRow = db
+        .prepare('SELECT stock_restored, updated_at FROM payments WHERE order_id = ? LIMIT 1')
+        .get(String(orderId));
+      if (pRow && Number(pRow.stock_restored) === 1) {
+        restockedAt = String(pRow.updated_at || nowIso);
+      }
+    }
+    db.prepare(
+      'INSERT OR IGNORE INTO order_lifecycle (' +
+        'id, status, payment_method, items_snapshot_json, expires_at, restocked_at, created_at, updated_at' +
+      ') VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      String(orderId),
+      normalized,
+      String(order.paymentMethod || 'Cash on Delivery'),
+      JSON.stringify(snapshot),
+      order.expiresAt ? String(order.expiresAt) : null,
+      restockedAt,
+      String(order.createdAt || nowIso),
+      nowIso,
+    );
+    row = db.prepare('SELECT * FROM order_lifecycle WHERE id = ?').get(String(orderId));
+    return row || null;
+  }
+
+  function restockOrderInTx(orderId, { order = null, itemsSnapshot = null, nowMs = getNowMs() } = {}) {
+    const id = String(orderId);
+    const nowIso = new Date(nowMs).toISOString();
+    const resolvedOrder = order || (getOrder ? getOrder(id) : null);
+    ensureLifecycleRowInTx(id, resolvedOrder, nowIso);
+
+    const claim = db
+      .prepare('UPDATE order_lifecycle SET restocked_at = ?, updated_at = ? WHERE id = ? AND restocked_at IS NULL')
+      .run(nowIso, nowIso, id);
+    if (Number(claim.changes) !== 1) {
+      const existing = db.prepare('SELECT restocked_at FROM order_lifecycle WHERE id = ?').get(id);
+      return {
+        ok: true,
+        restocked: false,
+        restockedAt: existing?.restocked_at ? String(existing.restocked_at) : null,
+        restoredQuotaUnits: 0,
+        restoredStockUnits: 0,
+      };
+    }
+
+    const quotaRes = restoreOrderQuotaInTx(id, nowMs);
+    const lifecycleRow = db.prepare('SELECT * FROM order_lifecycle WHERE id = ?').get(id);
+    const snapshot =
+      Array.isArray(itemsSnapshot) && itemsSnapshot.length > 0
+        ? itemsSnapshot
+        : extractOrderItemsSnapshot(resolvedOrder, lifecycleRow);
+    let restoredStockUnits = 0;
+    for (const item of snapshot) {
+      const qty = Math.max(0, Math.floor(Number(item?.quantity || 0)));
+      if (qty <= 0 || !item?.productId) continue;
+      const prod = getProduct(String(item.productId));
+      if (!prod) continue;
+      const sf = item.stockField === 'quantity' ? 'quantity' : ('stock' in prod ? 'stock' : 'quantity');
+      const currentStock = Math.max(0, Math.floor(Number(prod[sf] ?? 0)));
+      if (upsertProduct) {
+        upsertProduct(String(prod.id), { ...prod, [sf]: currentStock + qty });
+      }
+      restoredStockUnits += qty;
+    }
+
+    return {
+      ok: true,
+      restocked: true,
+      restockedAt: nowIso,
+      restoredQuotaUnits: quotaRes.restoredUnits,
+      restoredStockUnits,
+    };
+  }
+
+  function transitionOrderInTx({
+    orderId,
+    toStatus,
+    actor = 'system',
+    auditAction = null,
+    orderPatch = null,
+    syncPayment = true,
+    nowMs = getNowMs(),
+  }) {
+    const id = String(orderId);
+    const nowIso = new Date(nowMs).toISOString();
+    const order = getOrder ? getOrder(id) : null;
+    const lifecycleRow = ensureLifecycleRowInTx(id, order, nowIso);
+    if (!order && !lifecycleRow) {
+      return { ok: false, status: 404, error: 'Order not found.' };
+    }
+
+    const currentStatus = lifecycleRow ? lifecycleRow.status : order.status;
+    const check = validateOrderTransition(currentStatus, toStatus);
+    if (!check.ok) {
+      return check;
+    }
+
+    if (lifecycleRow) {
+      const upd = db
+        .prepare('UPDATE order_lifecycle SET status = ?, updated_at = ? WHERE id = ? AND status = ?')
+        .run(check.to, nowIso, id, check.from);
+      if (Number(upd.changes) !== 1) {
+        return {
+          ok: false,
+          status: 409,
+          code: INVALID_ORDER_TRANSITION_CODE,
+          error: 'Concurrent order status conflict.',
+          from: check.from,
+          to: check.to,
+          allowed: [...ALLOWED_ORDER_TRANSITIONS[check.from]],
+        };
+      }
+    }
+
+    if (check.to === 'paid' || check.to === 'processing') {
+      commitOrderQuotaInTx(id);
+    }
+
+    let restockRes = null;
+    if (check.shouldRestock) {
+      restockRes = restockOrderInTx(id, { order, nowMs });
+    }
+
+    let paymentSyncedStatus = null;
+    if (syncPayment && hasPaymentsTable()) {
+      if (check.to === 'cancelled' || check.to === 'expired') {
+        const pRes = db
+          .prepare(
+            "UPDATE payments SET status = 'Cancelled', reconciliation_state = 'Reconciled', stock_restored = 1, updated_at = ? WHERE order_id = ? AND status = 'Pending'",
+          )
+          .run(nowIso, id);
+        if (Number(pRes.changes) > 0) paymentSyncedStatus = 'Cancelled';
+      } else if (check.to === 'paid') {
+        const pRes = db
+          .prepare(
+            "UPDATE payments SET status = 'Paid', reconciliation_state = 'Reconciled', paid_at = COALESCE(paid_at, ?), updated_at = ? WHERE order_id = ? AND status = 'Pending'",
+          )
+          .run(nowIso, nowIso, id);
+        if (Number(pRes.changes) > 0) paymentSyncedStatus = 'Paid';
+      } else if (check.to === 'refunded') {
+        db.prepare('UPDATE payments SET stock_restored = 1, updated_at = ? WHERE order_id = ?').run(nowIso, id);
+      }
+    }
+
+    const effectiveRestockedAt =
+      restockRes?.restockedAt || (lifecycleRow?.restocked_at ? String(lifecycleRow.restocked_at) : null);
+    let updatedOrder = null;
+    if (order && upsertOrder) {
+      updatedOrder = {
+        ...order,
+        ...(orderPatch && typeof orderPatch === 'object' ? orderPatch : {}),
+        status: check.canonicalStatus,
+        updatedAt: nowIso,
+        ...(effectiveRestockedAt ? { restockedAt: effectiveRestockedAt } : {}),
+      };
+      if (syncPayment && paymentSyncedStatus) {
+        updatedOrder.paymentStatus = paymentSyncedStatus;
+        updatedOrder.paymentUpdatedAt = nowIso;
+      }
+      upsertOrder(id, updatedOrder);
+    }
+
+    if (auditAction !== false) {
+      logAudit(actor, auditAction || 'UPDATE_ORDER_STATUS:' + check.canonicalStatus, id);
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      from: check.from,
+      to: check.to,
+      canonicalStatus: check.canonicalStatus,
+      order: updatedOrder,
+      restocked: Boolean(restockRes?.restocked),
+      restockedAt: effectiveRestockedAt,
+    };
+  }
+
+  function transitionOrderStatus(params) {
+    let inTx = false;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      inTx = true;
+      const res = transitionOrderInTx(params);
+      if (!res.ok) {
+        db.exec('ROLLBACK');
+        inTx = false;
+        return res;
+      }
+      db.exec('COMMIT');
+      inTx = false;
+      return res;
+    } catch (err) {
+      if (inTx) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore rollback error
+        }
+      }
+      throw err;
+    }
+  }
+
+  function sweepExpiredOrders({ nowMs = getNowMs(), actor = 'system:expiry-sweep', orderIds = null } = {}) {
+    const nowIso = new Date(nowMs).toISOString();
+    const targets = Array.isArray(orderIds)
+      ? orderIds.map((x) => String(x))
+      : db
+          .prepare(
+            "SELECT id FROM order_lifecycle WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ? ORDER BY expires_at ASC",
+          )
+          .all(nowIso)
+          .map((r) => String(r.id));
+
+    const expiredIds = [];
+    const restockedIds = [];
+    const conflicts = [];
+    for (const orderId of targets) {
+      const res = transitionOrderStatus({
+        orderId,
+        toStatus: 'expired',
+        actor,
+        auditAction: 'EXPIRE_ORDER',
+        nowMs,
+      });
+      if (res.ok) {
+        expiredIds.push(orderId);
+        if (res.restocked) restockedIds.push(orderId);
+      } else {
+        conflicts.push({
+          orderId,
+          status: res.status || 409,
+          code: res.code || INVALID_ORDER_TRANSITION_CODE,
+          error: res.error,
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      sweptAt: nowIso,
+      expiredCount: expiredIds.length,
+      expiredIds,
+      restockedIds,
+      conflicts,
+    };
+  }
+
   return {
     now: getNowMs,
+    ALLOWED_ORDER_TRANSITIONS,
+    normalizeOrderStatus,
+    formatOrderStatus,
+    canTransitionOrderStatus,
+    validateOrderTransition,
+    registerOrderLifecycleInTx,
+    getOrderLifecycle,
+    restockOrderInTx,
+    transitionOrderInTx,
+    transitionOrderStatus,
+    sweepExpiredOrders,
     commitOrderQuotaInTx,
     getServerTime,
     listAdminSales,

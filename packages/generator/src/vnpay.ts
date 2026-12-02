@@ -55,11 +55,12 @@ export function generateVnpayPaymentModule(): string {
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { INVALID_ORDER_TRANSITION_CODE, validateOrderTransition } from './sales.mjs';
 
 const VNPAY_VERSION = '2.1.0';
 const VNPAY_COMMAND = 'pay';
 const VNPAY_CURRENCY = 'VND';
-const VNPAY_EXPIRY_MS = 15 * 60 * 1000;
+export const VNPAY_EXPIRY_MS = 15 * 60 * 1000;
 const TMN_CODE_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const HEX_SHA512_RE = /^[0-9a-f]{128}$/i;
 const DIGITS_RE = /^\d+$/;
@@ -489,6 +490,7 @@ export function registerVnpayRoutes(app, deps) {
     const vnpayConfig = getVnpayConfig();
     const txnRef = singleQueryString(query.vnp_TxnRef);
     const responseCode = singleQueryString(query.vnp_ResponseCode) || null;
+    const transactionStatus = singleQueryString(query.vnp_TransactionStatus) || null;
     const transactionNo = singleQueryString(query.vnp_TransactionNo) || null;
     const rawAmount = singleQueryString(query.vnp_Amount);
     const tmnCode = singleQueryString(query.vnp_TmnCode);
@@ -502,25 +504,56 @@ export function registerVnpayRoutes(app, deps) {
     const amountOk = Boolean(payment) && DIGITS_RE.test(rawAmount) && rawAmount === String(payment.amount_vnp);
     const verified = Boolean(sigOk && tmnOk && payment && amountOk);
 
+    const order = payment ? getColItem('orders', payment.order_id) : null;
+    const lifecycle = payment && salesService?.getOrderLifecycle ? salesService.getOrderLifecycle(payment.order_id) : null;
+    let transitionConflict = null;
+    if (verified && payment && (responseCode || transactionStatus)) {
+      const effectiveTxnStatus = transactionStatus || (responseCode === '00' ? '00' : '02');
+      const claimed = classifyVnpayOutcome(responseCode, effectiveTxnStatus);
+      const currentOrderStatus = String(lifecycle?.status || order?.status || payment.status || 'pending')
+        .trim()
+        .toLowerCase();
+      const claimedOrderStatus = String(claimed.orderStatus || '').trim().toLowerCase();
+      if (
+        claimed.outcome !== 'ambiguous' &&
+        claimedOrderStatus &&
+        claimedOrderStatus !== currentOrderStatus
+      ) {
+        const validator = salesService?.validateOrderTransition || validateOrderTransition;
+        const check = validator(currentOrderStatus, claimedOrderStatus);
+        if (!check.ok) {
+          transitionConflict = check;
+        }
+      }
+    }
+
     const status = payment ? String(payment.status) : 'Unknown';
-    const message = !vnpayConfig.enabled
-      ? 'VNPay is not enabled.'
-      : !sigOk || !tmnOk
-        ? 'Invalid VNPay return signature.'
-        : !payment
-          ? 'Payment reference not found.'
-          : !amountOk
-            ? 'Payment amount mismatch.'
-            : status === 'Paid'
-              ? 'Payment confirmed.'
-              : status === 'Pending'
-                ? 'Payment is awaiting IPN confirmation.'
-                : 'Payment was not completed (' + status + ').';
+    const message = transitionConflict
+      ? transitionConflict.error
+      : !vnpayConfig.enabled
+        ? 'VNPay is not enabled.'
+        : !sigOk || !tmnOk
+          ? 'Invalid VNPay return signature.'
+          : !payment
+            ? 'Payment reference not found.'
+            : !amountOk
+              ? 'Payment amount mismatch.'
+              : status === 'Paid'
+                ? 'Payment confirmed.'
+                : status === 'Pending'
+                  ? 'Payment is awaiting IPN confirmation.'
+                  : 'Payment was not completed (' + status + ').';
 
     const payload = {
-      ok: verified,
+      ok: Boolean(verified && !transitionConflict),
       verified,
       mutated: false,
+      ...(transitionConflict
+        ? {
+            code: transitionConflict.code || INVALID_ORDER_TRANSITION_CODE,
+            error: transitionConflict.error,
+          }
+        : {}),
       status,
       txnRef,
       orderNumber: payment ? String(payment.order_number) : null,
@@ -530,16 +563,17 @@ export function registerVnpayRoutes(app, deps) {
       message,
     };
 
+    const httpStatus = transitionConflict ? 409 : 200;
     const accept = String(req.headers.accept || '').toLowerCase();
     const wantsJson =
       singleQueryString(query.format) === 'json' ||
       (accept.includes('application/json') && !accept.includes('text/html'));
     if (wantsJson) {
-      return reply.status(200).send(payload);
+      return reply.status(httpStatus).send(payload);
     }
 
     const indexPath = distDir ? path.join(distDir, 'index.html') : '';
-    if (indexPath && fs.existsSync(indexPath)) {
+    if (indexPath && fs.existsSync(indexPath) && !transitionConflict) {
       const target =
         '/?vnpayReturn=1&txnRef=' + encodeURIComponent(txnRef) +
         '&verified=' + (verified ? '1' : '0') +
@@ -556,7 +590,7 @@ export function registerVnpayRoutes(app, deps) {
       '<p>Status: ' + escapeHtml(status) + '</p>' +
       '<p>' + escapeHtml(message) + '</p>' +
       '</body></html>';
-    return reply.status(200).type('text/html; charset=utf-8').send(html);
+    return reply.status(httpStatus).type('text/html; charset=utf-8').send(html);
   });
 
   // Authoritative server-to-server VNPay IPN callback
@@ -610,11 +644,38 @@ export function registerVnpayRoutes(app, deps) {
         return reply.status(200).send({ RspCode: '02', Message: 'Order already confirmed' });
       }
 
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       const decision = classifyVnpayOutcome(responseCode, transactionStatus);
 
       if (decision.outcome === 'paid') {
-        salesService.commitOrderQuotaInTx(payment.order_id);
+        const txRes = salesService.transitionOrderInTx({
+          orderId: payment.order_id,
+          toStatus: 'paid',
+          actor: 'vnpay:ipn',
+          auditAction: 'VNPAY_IPN_PAID',
+          syncPayment: false,
+          orderPatch: {
+            paymentStatus: 'Paid',
+            paymentTxnRef: payment.txn_ref,
+            paymentTransactionNo: providerTxnNo,
+            paymentResponseCode: responseCode || null,
+            paymentUpdatedAt: nowIso,
+          },
+          nowMs,
+        });
+        if (!txRes.ok) {
+          safeRollback(db);
+          if (txRes.status === 404) {
+            return reply.status(200).send({ RspCode: '01', Message: 'Order not found' });
+          }
+          return reply.status(200).send({
+            RspCode: '02',
+            Message: 'Order already confirmed',
+            code: txRes.code || INVALID_ORDER_TRANSITION_CODE,
+          });
+        }
+
         db.prepare(
           'UPDATE payments SET status = ?, reconciliation_state = ?, provider_txn_no = ?, ' +
             'bank_code = ?, bank_tran_no = ?, card_type = ?, pay_date = ?, response_code = ?, ' +
@@ -634,25 +695,38 @@ export function registerVnpayRoutes(app, deps) {
           payment.id,
         );
 
-        const order = getColItem('orders', payment.order_id);
-        if (order) {
-          upsertCol('orders', payment.order_id, {
-            ...order,
-            status: 'Paid',
-            paymentStatus: 'Paid',
-            paymentTxnRef: payment.txn_ref,
-            paymentTransactionNo: providerTxnNo,
-            paymentResponseCode: responseCode || null,
-            paymentUpdatedAt: nowIso,
-          });
-        }
-        logAudit('vnpay:ipn', 'VNPAY_IPN_PAID', payment.order_id);
         db.exec('COMMIT');
         return reply.status(200).send({ RspCode: '00', Message: 'Confirm Success' });
       }
 
       if (decision.outcome === 'failed') {
-        const shouldRestore = Number(payment.stock_restored) === 0;
+        const txRes = salesService.transitionOrderInTx({
+          orderId: payment.order_id,
+          toStatus: 'cancelled',
+          actor: 'vnpay:ipn',
+          auditAction: 'VNPAY_IPN_' + decision.paymentStatus.toUpperCase(),
+          syncPayment: false,
+          orderPatch: {
+            paymentStatus: decision.paymentStatus,
+            paymentTxnRef: payment.txn_ref,
+            paymentTransactionNo: providerTxnNo,
+            paymentResponseCode: responseCode || null,
+            paymentUpdatedAt: nowIso,
+          },
+          nowMs,
+        });
+        if (!txRes.ok) {
+          safeRollback(db);
+          if (txRes.status === 404) {
+            return reply.status(200).send({ RspCode: '01', Message: 'Order not found' });
+          }
+          return reply.status(200).send({
+            RspCode: '02',
+            Message: 'Order already confirmed',
+            code: txRes.code || INVALID_ORDER_TRANSITION_CODE,
+          });
+        }
+
         db.prepare(
           'UPDATE payments SET status = ?, reconciliation_state = ?, provider_txn_no = ?, ' +
             'bank_code = ?, bank_tran_no = ?, card_type = ?, pay_date = ?, response_code = ?, ' +
@@ -671,39 +745,23 @@ export function registerVnpayRoutes(app, deps) {
           payment.id,
         );
 
-        if (shouldRestore) {
-          salesService.restoreOrderQuotaInTx(payment.order_id);
-          const snapshot = JSON.parse(payment.items_snapshot_json || '[]');
-          for (const item of snapshot) {
-            const prod = getColItem('products', item.productId);
-            if (!prod) continue;
-            const sf = item.stockField === 'quantity' ? 'quantity' : ('stock' in prod ? 'stock' : 'quantity');
-            const currentStock = Math.max(0, Math.floor(Number(prod[sf] ?? 0)));
-            upsertCol('products', String(prod.id), {
-              ...prod,
-              [sf]: currentStock + Math.max(0, Math.floor(Number(item.quantity || 0))),
-            });
-          }
-        }
-
-        const order = getColItem('orders', payment.order_id);
-        if (order) {
-          upsertCol('orders', payment.order_id, {
-            ...order,
-            status: 'Cancelled',
-            paymentStatus: decision.paymentStatus,
-            paymentTxnRef: payment.txn_ref,
-            paymentTransactionNo: providerTxnNo,
-            paymentResponseCode: responseCode || null,
-            paymentUpdatedAt: nowIso,
-          });
-        }
-        logAudit('vnpay:ipn', 'VNPAY_IPN_' + decision.paymentStatus.toUpperCase(), payment.order_id);
         db.exec('COMMIT');
         return reply.status(200).send({ RspCode: '00', Message: 'Confirm Success' });
       }
 
-      // Ambiguous or intermediate status: keep Pending + mark NeedsReconciliation, do not restore stock
+      // Ambiguous or intermediate status: only record NeedsReconciliation if order is still Pending
+      const order = getColItem('orders', payment.order_id);
+      const lifecycle = salesService?.getOrderLifecycle ? salesService.getOrderLifecycle(payment.order_id) : null;
+      const currentOrderStatus = String(lifecycle?.status || order?.status || 'pending').trim().toLowerCase();
+      if (currentOrderStatus !== 'pending') {
+        safeRollback(db);
+        return reply.status(200).send({
+          RspCode: '02',
+          Message: 'Order already confirmed',
+          code: INVALID_ORDER_TRANSITION_CODE,
+        });
+      }
+
       db.prepare(
         'UPDATE payments SET reconciliation_state = ?, provider_txn_no = ?, ' +
           'bank_code = ?, bank_tran_no = ?, card_type = ?, pay_date = ?, response_code = ?, ' +
@@ -721,7 +779,6 @@ export function registerVnpayRoutes(app, deps) {
         payment.id,
       );
 
-      const order = getColItem('orders', payment.order_id);
       if (order) {
         upsertCol('orders', payment.order_id, {
           ...order,

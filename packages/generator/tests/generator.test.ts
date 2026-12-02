@@ -279,6 +279,13 @@ describe('packages/generator — independent source generation & build', () => {
       expect(loginData.ok).toBe(true);
       const token = loginData.token as string;
 
+      const procRes = await fetch(`${baseUrl}/api/admin/orders/${chk1Data.order.id}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ status: 'Processing' }),
+      });
+      expect(procRes.ok).toBe(true);
+
       const statusRes = await fetch(`${baseUrl}/api/admin/orders/${chk1Data.order.id}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -367,7 +374,11 @@ describe('packages/generator — independent source generation & build', () => {
         .all() as Array<{ id: string; checksum: string; applied_at: string }>;
       db.close();
 
-      expect(initialMigrations.map((m) => m.id)).toEqual(['001_init.sql', '002_support.sql']);
+      expect(initialMigrations.map((m) => m.id)).toEqual([
+        '001_init.sql',
+        '002_support.sql',
+        '003_order_lifecycle.sql',
+      ]);
       for (const row of initialMigrations) {
         expect(row.checksum).toMatch(/^[a-f0-9]{64}$/);
         expect(Date.parse(row.applied_at)).not.toBeNaN();
@@ -465,6 +476,13 @@ describe('packages/generator — independent source generation & build', () => {
       const orderData = (await orderRes.json()) as { ok: boolean; order: { id: string } };
       expect(orderData.ok).toBe(true);
 
+      const procRes = await fetch(`${booted1.baseUrl}/api/admin/orders/${orderData.order.id}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginData.token}` },
+        body: JSON.stringify({ status: 'Processing' }),
+      });
+      expect(procRes.ok).toBe(true);
+
       const statusRes = await fetch(`${booted1.baseUrl}/api/admin/orders/${orderData.order.id}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginData.token}` },
@@ -522,7 +540,12 @@ INSERT INTO migration_probe (label) VALUES ('applied_once');
       db.close();
 
       expect(probeRows).toEqual([{ id: 1, label: 'applied_once' }]);
-      expect(recordedIds).toEqual(['001_init.sql', '002_support.sql', '002_test.sql']);
+      expect(recordedIds).toEqual([
+        '001_init.sql',
+        '002_support.sql',
+        '002_test.sql',
+        '003_order_lifecycle.sql',
+      ]);
       expect(afterSnapshot).toEqual(beforeSnapshot);
 
       // 4. Verify failing migration rolls back its transaction cleanly
@@ -727,6 +750,13 @@ INSERT INTO non_existent_table_xyz (id) VALUES (1);
       });
       const order2Data = (await order2Res.json()) as { ok: boolean; order: { id: string; total: number } };
       expect(order2Data.ok).toBe(true);
+
+      const procRes = await fetch(`${booted1.baseUrl}/api/admin/orders/${order1Data.order.id}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginData.token}` },
+        body: JSON.stringify({ status: 'Processing' }),
+      });
+      expect(procRes.ok).toBe(true);
 
       const shipRes = await fetch(`${booted1.baseUrl}/api/admin/orders/${order1Data.order.id}/status`, {
         method: 'PATCH',

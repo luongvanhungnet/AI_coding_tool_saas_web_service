@@ -820,6 +820,7 @@ export const COMMERCE_ENDPOINTS = [
   'GET /api/orders/:id',
   'GET /api/admin/orders',
   'PATCH /api/admin/orders/:id/status',
+  'POST /api/admin/orders/expire',
   'GET /api/admin/analytics',
   'GET /api/flash-sales',
   'GET /api/server-time',
@@ -849,6 +850,22 @@ export const COMMERCE_ENDPOINTS = [
     base['server/policies.json'] = buildPoliciesJson(project);
     base['server/support.mjs'] = SUPPORT_BACKEND_MJS;
   }
+
+  base['backend/database/migrations/003_order_lifecycle.sql'] = `-- SQLite Order Lifecycle & Atomic Restock Reconciliation Migration (003_order_lifecycle.sql)
+CREATE TABLE IF NOT EXISTS order_lifecycle (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'paid', 'processing', 'shipped', 'delivered', 'cancelled', 'expired', 'refunded')),
+  payment_method TEXT NOT NULL DEFAULT 'Cash on Delivery',
+  items_snapshot_json TEXT NOT NULL DEFAULT '[]',
+  expires_at TEXT,
+  restocked_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_lifecycle_status_expires
+  ON order_lifecycle (status, expires_at);
+`;
 
   base['frontend/README.md'] = `# Frontend Structure\n\nThe React + TypeScript + Vite frontend source is located in \`../src/\` and builds into \`../dist/\`.\n`;
 
@@ -888,17 +905,17 @@ import {
   isOrderOwner,
   canReadCollectionPublicly,
   isDedicatedStoreCollection,
-  isAllowedOrderStatus,
 } from './security.mjs';
 
 import { DatabaseSync } from 'node:sqlite';
 import { runMigrations } from './migrations.mjs';
 ${hasSeo ? "import { registerStoreSeo } from './seo.mjs';" : ''}
 import {
+  VNPAY_EXPIRY_MS,
   createPendingVnpayPayment, ensurePaymentsSchema, getPendingVnpayCheckoutPayload,
   getPublicPaymentConfig, readVnpayConfig, registerVnpayRoutes, resolveCheckoutPaymentMethod,
 } from './vnpay.mjs';
-import { aggregateCheckoutItems, createSalesService, registerSalesRoutes } from './sales.mjs';
+import { aggregateCheckoutItems, createSalesService, normalizeOrderStatus, registerSalesRoutes } from './sales.mjs';
 ${hasEcommerceSupport ? "import { createSupportChatService } from './support-chat.mjs';" : ''}
 ${hasEcommerceSupport ? "\nimport { registerSupportRoutes } from './support.mjs';" : ''}
 
@@ -1070,6 +1087,9 @@ const salesService = createSalesService({
   db,
   getProduct: (id) => getColItem('products', id),
   listProducts: () => listCol('products'),
+  upsertProduct: (id, payload) => upsertCol('products', id, payload),
+  getOrder: (id) => getColItem('orders', id),
+  upsertOrder: (id, payload) => upsertCol('orders', id, payload),
   logAudit,
 });
 app.addHook('onRequest', async (req, reply) => {
@@ -1536,6 +1556,18 @@ async function handleCheckout(req, reply) {
     for (const v of verified) {
       upsertCol('products', String(v.prod.id), { ...v.prod, [v.stockField]: v.remaining });
     }
+    const pendingExpiryEnv = Number(process.env.ORDER_PENDING_EXPIRY_MS);
+    const defaultPendingExpiryMs = Number.isInteger(pendingExpiryEnv) && pendingExpiryEnv > 0 ? pendingExpiryEnv : null;
+    const expiresAt = paymentSpec.isVnpay
+      ? new Date(nowMs + (defaultPendingExpiryMs || VNPAY_EXPIRY_MS)).toISOString()
+      : defaultPendingExpiryMs
+        ? new Date(nowMs + defaultPendingExpiryMs).toISOString()
+        : null;
+    const itemsSnapshot = verified.map((v) => ({
+      productId: String(v.prod.id),
+      quantity: Number(v.qty),
+      stockField: v.stockField === 'quantity' ? 'quantity' : 'stock',
+    }));
     const order = {
       id,
       orderNumber: 'ORD-' + crypto.randomBytes(3).toString('hex').toUpperCase(),
@@ -1566,6 +1598,8 @@ async function handleCheckout(req, reply) {
       tax: fromMinorUnits(taxMinor),
       total: fromMinorUnits(totalMinor),
       status: initialStatus,
+      expiresAt,
+      restockedAt: null,
       createdAt: new Date(nowMs).toISOString().slice(0, 10),
     };
     const pendingPayment = paymentSpec.isVnpay
@@ -1575,6 +1609,14 @@ async function handleCheckout(req, reply) {
       order.paymentStatus = 'Pending';
       order.paymentTxnRef = pendingPayment.payment.txnRef;
     }
+    salesService.registerOrderLifecycleInTx({
+      orderId: id,
+      status: initialStatus,
+      paymentMethod,
+      itemsSnapshot,
+      expiresAt,
+      nowMs,
+    });
     upsertCol('orders', id, order);
     if (idempKey) {
       db.prepare('INSERT INTO idempotency_keys (key, order_id, created_at) VALUES (?, ?, ?)').run(idempKey, id, new Date(nowMs).toISOString());
@@ -1622,22 +1664,61 @@ async function handleUpdateOrderStatus(req, reply) {
   if (!admin) return;
   const { id } = req.params;
   const { status } = req.body || {};
-  if (!status || !isAllowedOrderStatus(status)) {
+  if (!status || !normalizeOrderStatus(status)) {
     return reply.status(400).send({ ok: false, error: 'Invalid order status.' });
   }
-  const existing = getColItem('orders', id);
-  if (!existing) return reply.status(404).send({ ok: false, error: 'Order not found.' });
-  if (existing.paymentMethod === 'VNPay' && existing.paymentStatus === 'Pending' && status !== 'Pending') {
-    return reply.status(409).send({ ok: false, error: 'Await payment reconciliation before updating this order.' });
+  const res = salesService.transitionOrderStatus({
+    orderId: String(id),
+    toStatus: String(status),
+    actor: admin.email,
+  });
+  if (!res.ok) {
+    return reply.status(res.status || 409).send({
+      ok: false,
+      ...(res.code ? { code: res.code } : {}),
+      error: res.error,
+      ...(res.from !== undefined ? { from: res.from } : {}),
+      ...(res.to !== undefined ? { to: res.to } : {}),
+      ...(res.allowed !== undefined ? { allowed: res.allowed } : {}),
+    });
   }
-  const updated = { ...existing, status: String(status) };
-  upsertCol('orders', String(id), updated);
-  logAudit(admin.email, \`UPDATE_ORDER_STATUS:\${updated.status}\`, id);
-  return { ok: true, order: updated };
+  return { ok: true, order: res.order, restocked: res.restocked };
 }
 
 app.patch('/api/orders/:id/status', handleUpdateOrderStatus);
 app.patch('/api/admin/orders/:id/status', handleUpdateOrderStatus);
+
+app.post('/api/admin/orders/expire', async (req, reply) => {
+  const admin = requireAdmin(req, reply);
+  if (!admin) return;
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const nowMs = body.now !== undefined ? Date.parse(String(body.now)) : salesService.now();
+  if (!Number.isFinite(nowMs)) {
+    return reply.status(400).send({ ok: false, error: 'Invalid expiry timestamp.' });
+  }
+  if (body.orderId !== undefined && body.orderId !== null && String(body.orderId).trim() !== '') {
+    const res = salesService.transitionOrderStatus({
+      orderId: String(body.orderId).trim(),
+      toStatus: 'expired',
+      actor: admin.email,
+      auditAction: 'EXPIRE_ORDER',
+      nowMs,
+    });
+    if (!res.ok) {
+      return reply.status(res.status || 409).send({
+        ok: false,
+        ...(res.code ? { code: res.code } : {}),
+        error: res.error,
+        ...(res.from !== undefined ? { from: res.from } : {}),
+        ...(res.to !== undefined ? { to: res.to } : {}),
+        ...(res.allowed !== undefined ? { allowed: res.allowed } : {}),
+      });
+    }
+    return { ok: true, order: res.order, restocked: res.restocked };
+  }
+  const sweep = salesService.sweepExpiredOrders({ nowMs, actor: admin.email });
+  return { ok: true, ...sweep };
+});
 
 app.get('/api/admin/analytics', async (req, reply) => {
   if (!requireAdmin(req, reply)) return;
@@ -1651,7 +1732,7 @@ app.get('/api/admin/analytics', async (req, reply) => {
   for (const o of orders) {
     const st = String(o.status || 'Paid').toLowerCase();
     const tMinor = toMinorUnits(o.total);
-    if (st === 'cancelled' || st === 'refunded') cancelledOrders += 1;
+    if (st === 'cancelled' || st === 'refunded' || st === 'expired') cancelledOrders += 1;
     else if (st === 'pending') { pendingOrders += 1; pendingMinor += tMinor; }
     else { paidOrders += 1; actualMinor += tMinor; }
   }
@@ -1742,6 +1823,20 @@ app.setNotFoundHandler((req, reply) => {
   return reply.type(MIME[ext] || 'application/octet-stream').send(fs.readFileSync(filePath));
 });
 
+const sweepIntervalEnv = Number(process.env.ORDER_EXPIRY_SWEEP_INTERVAL_MS);
+const sweepIntervalMs =
+  Number.isFinite(sweepIntervalEnv) && sweepIntervalEnv >= 0 ? sweepIntervalEnv : 60_000;
+if (sweepIntervalMs > 0) {
+  const sweepTimer = setInterval(() => {
+    try {
+      salesService.sweepExpiredOrders();
+    } catch {
+      // ignore background sweep errors if database is closing
+    }
+  }, sweepIntervalMs);
+  sweepTimer.unref();
+}
+
 const port = Number(process.env.PORT || 4000);
 const host = process.env.HOST || '127.0.0.1';
 await app.listen({ port, host });
@@ -1765,7 +1860,7 @@ npm run start:fullstack
 - \`GET /api/categories\`
 - \`GET /api/cart\` / \`POST /api/cart/items\` / \`PATCH /api/cart/items/:id\` / \`DELETE /api/cart/items/:id\`
 - \`POST /api/checkout\` (and \`POST /api/orders\`) — Server-authoritative checkout with integer minor-unit pricing, coupon validation, idempotency duplicate protection, historical order item snapshot, and SQLite transaction stock deduction
-- \`GET /api/orders/:id\` / \`GET /api/admin/orders\` / \`PATCH /api/admin/orders/:id/status\`
+- \`GET /api/orders/:id\` / \`GET /api/admin/orders\` / \`PATCH /api/admin/orders/:id/status\` / \`POST /api/admin/orders/expire\`
 - \`GET /api/flash-sales\` / \`GET /api/server-time\`
 - \`GET /api/admin/flash-sales\` / \`GET /api/admin/flash-sales/:id\` / \`POST /api/admin/flash-sales\` / \`PATCH /api/admin/flash-sales/:id\` / \`DELETE /api/admin/flash-sales/:id\` (Admin)
 - \`GET /api/admin/analytics\` / \`GET /api/admin/audit-logs\`

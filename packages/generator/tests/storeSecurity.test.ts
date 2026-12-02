@@ -898,7 +898,7 @@ describe('generated store defensive security & spam foundations', () => {
       expect(readyRes.status).toBe(200);
       expect(readyRes.headers.get('x-request-id')).toBe(readyReqId);
       const readyJson = (await readyRes.json()) as { ok: boolean; db: string; migrationsApplied: number };
-      expect(readyJson).toEqual({ ok: true, db: 'ok', migrationsApplied: 2 });
+      expect(readyJson).toEqual({ ok: true, db: 'ok', migrationsApplied: 3 });
 
       // 2. Omitted x-request-id generates safe correlation ID; invalid x-request-id is rejected and replaced
       const genRes = await fetch(`${baseUrl}/api/health`);
