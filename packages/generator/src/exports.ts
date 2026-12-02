@@ -1,6 +1,13 @@
 import JSZip from 'jszip';
-import { demoMediaFiles, Project, projectToCommandText, stripSecrets } from '@templateforge/core';
-import { collectUsedTemplateIds, generateAppFiles } from './generate.js';
+import { demoMediaFiles, Project, projectToCommandText } from '@templateforge/core';
+import {
+  canonicalizeJsonValue,
+  collectUsedTemplateIds,
+  generateAppFiles,
+  normalizeProjectForGeneration,
+  resolveDeterministicTimestamp,
+  sortFileMap,
+} from './generate.js';
 import { isEcommerceStorefrontProject } from './emitters/supportContracts.js';
 import {
   buildPoliciesJson,
@@ -23,17 +30,29 @@ export {
   type OpenApiModuleFlags,
 } from './emitters/openApiEmitter.js';
 
+const MIN_DOS_ZIP_EPOCH_MS = Date.UTC(1980, 0, 1, 0, 0, 0);
+
+function resolveDeterministicZipDate(project: Pick<Project, 'updatedAt' | 'createdAt'>): Date {
+  const iso = resolveDeterministicTimestamp(project);
+  const parsed = Date.parse(iso);
+  if (Number.isFinite(parsed)) {
+    return new Date(Math.max(parsed, MIN_DOS_ZIP_EPOCH_MS));
+  }
+  return new Date(MIN_DOS_ZIP_EPOCH_MS);
+}
+
 async function fetchDemoMedia(project: Project): Promise<Array<[string, ArrayBuffer]>> {
-  return Promise.all(demoMediaFiles(project).map(async file => {
+  const mediaFiles = [...demoMediaFiles(project)].sort();
+  return Promise.all(mediaFiles.map(async file => {
     const response = await fetch('/demo-media/' + file);
     if (!response.ok) throw new Error('Could not include demo media ' + file);
     return ['public/demo-media/' + file, await response.arrayBuffer()];
   }));
 }
 
-async function addDemoMedia(zip: JSZip, project: Project): Promise<void> {
+async function addDemoMedia(zip: JSZip, project: Project, date: Date): Promise<void> {
   for (const [file, bytes] of await fetchDemoMedia(project)) {
-    zip.file(file, bytes, { compression: 'STORE' });
+    zip.file(file, bytes, { compression: 'STORE', date, createFolders: false });
   }
 }
 
@@ -47,25 +66,26 @@ export async function generateBuildAgentFiles(project: Project): Promise<Record<
     }
     files[file] = btoa(binary);
   }
-  return files;
+  return sortFileMap(files);
 }
 
 export async function generateSourceZip(project: Project): Promise<Uint8Array> {
   const { files } = generateAppFiles(project);
+  const zipDate = resolveDeterministicZipDate(project);
   const zip = new JSZip();
   for (const [relPath, content] of Object.entries(files)) {
-    zip.file(relPath, content);
+    zip.file(relPath, content, { date: zipDate, createFolders: false });
   }
-  await addDemoMedia(zip, project);
+  await addDemoMedia(zip, project, zipDate);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
 export function exportProjectJson(project: Project): string {
-  return JSON.stringify(stripSecrets(project), null, 2);
+  return JSON.stringify(normalizeProjectForGeneration(project), null, 2);
 }
 
 export function exportCommandTxt(project: Project): string {
-  return projectToCommandText(stripSecrets(project));
+  return projectToCommandText(normalizeProjectForGeneration(project));
 }
 
 function buildServerMigrationsModule(): string {
@@ -667,7 +687,8 @@ if (isMain) {
 }
 
 export function generateFullStackBundle(rawProject: Project): Record<string, string> {
-  const project = stripSecrets(rawProject);
+  const project = normalizeProjectForGeneration(rawProject);
+  const deterministicUpdatedAt = resolveDeterministicTimestamp(project);
   const hasSeo = hasEcommerceProductCatalog(project);
   const base = generateAppFiles(project, { productSeo: hasSeo }).files;
   if (hasSeo) {
@@ -688,15 +709,18 @@ export function generateFullStackBundle(rawProject: Project): Record<string, str
 
   try {
     const pkg = JSON.parse(base['package.json']);
-    pkg.scripts = {
+    pkg.scripts = canonicalizeJsonValue({
       ...pkg.scripts,
       'dev:api': 'node server/index.mjs',
       migrate: 'node server/index.mjs --migrate-only',
       backup: 'node scripts/backup.mjs',
       restore: 'node scripts/restore.mjs',
       'start:fullstack': 'npm run build && node server/index.mjs',
-    };
-    pkg.dependencies.fastify = '^5.2.1';
+    });
+    pkg.dependencies = canonicalizeJsonValue({
+      ...pkg.dependencies,
+      fastify: '^5.2.1',
+    });
     base['package.json'] = JSON.stringify(pkg, null, 2);
     const lock = JSON.parse(base['package-lock.json']);
     lock.packages[''].dependencies = pkg.dependencies;
@@ -856,7 +880,10 @@ export const COMMERCE_ENDPOINTS = [
 
   if (hasEcommerceSupport) {
     base['backend/database/migrations/002_support.sql'] = SUPPORT_MIGRATION_SQL;
-    base['server/policies.json'] = buildPoliciesJson(project);
+    base['server/policies.json'] = buildPoliciesJson({
+      ...project,
+      updatedAt: deterministicUpdatedAt,
+    });
     base['server/support.mjs'] = SUPPORT_BACKEND_MJS;
   }
 
@@ -1915,15 +1942,16 @@ npm run start:fullstack
 \`server/index.mjs\` binds to \`127.0.0.1:4000\` by default. Set \`HOST=0.0.0.0\` to share on LAN Wi-Fi. Note that residential ISPs using **CGNAT** block direct router port-forwarding; use a VPS, Cloudflare Tunnel, or Tailscale Funnel with HTTPS for public traffic.
 `;
 
-  return base;
+  return sortFileMap(base);
 }
 
 export async function generateFullStackZip(project: Project): Promise<Uint8Array> {
   const files = generateFullStackBundle(project);
+  const zipDate = resolveDeterministicZipDate(project);
   const zip = new JSZip();
   for (const [relPath, content] of Object.entries(files)) {
-    zip.file(relPath, content);
+    zip.file(relPath, content, { date: zipDate, createFolders: false });
   }
-  await addDemoMedia(zip, project);
+  await addDemoMedia(zip, project, zipDate);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }

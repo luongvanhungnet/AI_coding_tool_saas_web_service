@@ -8,7 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import Fastify from 'fastify';
 import JSZip from 'jszip';
-import { describe, expect, it } from 'vitest';
+import ts from 'typescript';
+import { describe, expect, it, vi } from 'vitest';
 import { applyCommands, createEmptyProject, ProjectSchema, type ComponentInstance, type Project } from '@templateforge/core';
 import { createProjectFromCompleteTemplate, defaultRegistry } from '@templateforge/templates';
 import { COMPONENT_SNIPPETS } from '../src/emitters/coreEmitters.js';
@@ -26,6 +27,7 @@ import {
   exportProjectJson,
   generateAppFiles,
   generateFullStackBundle,
+  generateFullStackZip,
   generateSourceZip,
   generateStoreSeoModule,
 } from '../src/index.js';
@@ -1914,5 +1916,422 @@ describe('T33 — Store SEO emitter XML escaping, canonical URLs & JSON-LD valid
       if (prevSiteUrl === undefined) delete process.env.SITE_URL;
       else process.env.SITE_URL = prevSiteUrl;
     }
+  });
+});
+
+describe('T35 — Deterministic generateAppFiles() hash & zero-placeholder-import audit', () => {
+  function reverseObjectKeysDeep<T>(value: T): T {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+      return value.map((item) => reverseObjectKeysDeep(item)) as unknown as T;
+    }
+    const src = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(src).reverse()) {
+      out[key] = reverseObjectKeysDeep(src[key]);
+    }
+    return out as T;
+  }
+
+  function hashFileMap(files: Record<string, string>): string {
+    const hash = crypto.createHash('sha256');
+    for (const [relPath, content] of Object.entries(files)) {
+      hash.update(relPath, 'utf8');
+      hash.update('\0', 'utf8');
+      hash.update(content, 'utf8');
+      hash.update('\0\n', 'utf8');
+    }
+    return hash.digest('hex');
+  }
+
+  function hashBytes(bytes: Uint8Array): string {
+    return crypto.createHash('sha256').update(bytes).digest('hex');
+  }
+
+  interface ExtractedImport {
+    specifier: string;
+    isTypeOnly: boolean;
+    kind: 'import' | 'export' | 'dynamic-import' | 'require';
+  }
+
+  function extractModuleSpecifiers(filePath: string, sourceText: string): ExtractedImport[] {
+    const scriptKind = filePath.endsWith('.tsx')
+      ? ts.ScriptKind.TSX
+      : filePath.endsWith('.ts')
+        ? ts.ScriptKind.TS
+        : ts.ScriptKind.JS;
+    const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, scriptKind);
+    const found: ExtractedImport[] = [];
+
+    const visit = (node: ts.Node) => {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+        found.push({
+          specifier: node.moduleSpecifier.text,
+          isTypeOnly: Boolean(node.importClause?.isTypeOnly),
+          kind: 'import',
+        });
+      } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+        found.push({
+          specifier: node.moduleSpecifier.text,
+          isTypeOnly: Boolean(node.isTypeOnly),
+          kind: 'export',
+        });
+      } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+        const firstArg = node.arguments[0];
+        if (ts.isStringLiteralLike(firstArg)) {
+          if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+            found.push({ specifier: firstArg.text, isTypeOnly: false, kind: 'dynamic-import' });
+          } else if (ts.isIdentifier(node.expression) && node.expression.text === 'require') {
+            found.push({ specifier: firstArg.text, isTypeOnly: false, kind: 'require' });
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return found;
+  }
+
+  function resolveRelativeImport(
+    importerPath: string,
+    specifier: string,
+    emittedFiles: Set<string>,
+  ): string | null {
+    const importerDir = path.posix.dirname(importerPath);
+    const normalized = path.posix.normalize(
+      importerDir === '.' ? specifier : `${importerDir}/${specifier}`,
+    );
+    if (normalized === '..' || normalized.startsWith('../') || path.posix.isAbsolute(normalized)) {
+      return null;
+    }
+
+    // Strict Node ESM resolution for .mjs files: exact path with extension must exist
+    if (importerPath.endsWith('.mjs')) {
+      return emittedFiles.has(normalized) ? normalized : null;
+    }
+
+    // TypeScript / Vite bundler resolution for .ts / .tsx / .js / .cjs
+    if (emittedFiles.has(normalized)) return normalized;
+    if (normalized.endsWith('.js')) {
+      const stem = normalized.slice(0, -3);
+      for (const ext of ['.ts', '.tsx']) {
+        if (emittedFiles.has(stem + ext)) return stem + ext;
+      }
+    }
+    for (const candidate of [
+      `${normalized}.ts`,
+      `${normalized}.tsx`,
+      `${normalized}.mjs`,
+      `${normalized}.js`,
+      `${normalized}/index.ts`,
+      `${normalized}/index.tsx`,
+      `${normalized}/index.mjs`,
+      `${normalized}/index.js`,
+    ]) {
+      if (emittedFiles.has(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  function packageRootOfBareSpecifier(specifier: string): string {
+    if (specifier.startsWith('@')) {
+      const parts = specifier.split('/');
+      return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
+    }
+    return specifier.split('/')[0];
+  }
+
+  function assertAllImportsResolve(files: Record<string, string>, label: string): void {
+    const emittedSet = new Set(Object.keys(files));
+    const pkg = JSON.parse(files['package.json'] || '{}') as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const declaredPackages = new Set([
+      ...Object.keys(pkg.dependencies ?? {}),
+      ...Object.keys(pkg.devDependencies ?? {}),
+    ]);
+
+    const unresolvedRelative: string[] = [];
+    const unexpectedBare: string[] = [];
+
+    for (const [filePath, content] of Object.entries(files)) {
+      if (!/\.(?:ts|tsx|mjs|js|cjs)$/.test(filePath)) continue;
+      const imports = extractModuleSpecifiers(filePath, content);
+      for (const imp of imports) {
+        if (imp.specifier.startsWith('./') || imp.specifier.startsWith('../')) {
+          const resolved = resolveRelativeImport(filePath, imp.specifier, emittedSet);
+          if (!resolved) {
+            unresolvedRelative.push(`${label} :: ${filePath} -> ${imp.specifier}`);
+          }
+        } else {
+          // Verify zero placeholder or workspace-coupled bare imports
+          expect(imp.specifier, `${label} :: ${filePath} must not import workspace packages`).not.toMatch(
+            /^@templateforge\//,
+          );
+          if (imp.specifier.startsWith('node:')) continue;
+          // capacitor.config.ts uses an optional type-only import of @capacitor/cli
+          if (filePath === 'capacitor.config.ts' && imp.isTypeOnly && imp.specifier === '@capacitor/cli') {
+            continue;
+          }
+          const rootPkg = packageRootOfBareSpecifier(imp.specifier);
+          if (!declaredPackages.has(rootPkg)) {
+            unexpectedBare.push(`${label} :: ${filePath} -> ${imp.specifier} (package "${rootPkg}" not in package.json)`);
+          }
+        }
+      }
+    }
+
+    expect(unresolvedRelative, `Unresolved relative imports in ${label}`).toEqual([]);
+    expect(unexpectedBare, `Undeclared bare imports in ${label}`).toEqual([]);
+
+    // Also verify index.html module entry resolves to an emitted file
+    const indexHtml = files['index.html'] || '';
+    const scriptMatches = [...indexHtml.matchAll(/<script[^>]+src="\/([^"]+)"/gi)].map((m) => m[1]);
+    for (const entryPath of scriptMatches) {
+      expect(emittedSet.has(entryPath), `${label} :: index.html entry /${entryPath} missing`).toBe(true);
+    }
+  }
+
+  function buildRichTestProject(): Project {
+    const project = createProjectFromCompleteTemplate('project.clothing_store', 'Deterministic Boutique');
+    project.createdAt = '2026-01-15T10:00:00.000Z';
+    project.updatedAt = '2026-02-20T14:30:00.000Z';
+    project.presentation = 'cinematic';
+    project.demoPack = 'books';
+    project.assets = [
+      {
+        id: 'hero_banner_z',
+        name: 'Hero Z',
+        mimeType: 'image/png',
+        dataUrl: 'data:image/png;base64,AA==',
+        sizeBytes: 1,
+        createdAt: '2026-01-15T10:00:00.000Z',
+      },
+      {
+        id: 'hero_banner_a',
+        name: 'Hero A',
+        mimeType: 'image/jpeg',
+        dataUrl: 'data:image/jpeg;base64,BB==',
+        sizeBytes: 1,
+        createdAt: '2026-01-15T10:00:00.000Z',
+      },
+    ];
+    const deviceTemplate = defaultRegistry.listAll().find((d) => d.manifest.category === 'Device')!;
+    const devComp: ComponentInstance = {
+      id: 'dev_probe',
+      templateId: deviceTemplate.manifest.id,
+      templateVersion: '1.0.0',
+      parentId: null,
+      childIds: [],
+      props: defaultRegistry.getDefaultProps(deviceTemplate.manifest.id),
+      style: {},
+      events: [],
+    };
+    project.pages[0].components[devComp.id] = devComp;
+    project.pages[0].rootComponentIds.push(devComp.id);
+    return ProjectSchema.parse(project);
+  }
+
+  function buildZipTestProject(): Project {
+    const project = createProjectFromCompleteTemplate('project.expense_manager', 'Deterministic Zip App');
+    project.createdAt = '2026-01-15T10:00:00.000Z';
+    project.updatedAt = '2026-02-20T14:30:00.000Z';
+    return project;
+  }
+
+  it('produces byte-identical file maps, sorted keys, and deterministic hashes across repeated runs, reordered object keys, and different wall-clock times', async () => {
+    const projectA = buildRichTestProject();
+    const projectB = reverseObjectKeysDeep(structuredClone(projectA));
+    const zipProjectA = buildZipTestProject();
+    const zipProjectB = reverseObjectKeysDeep(structuredClone(zipProjectA));
+
+    // Verify logical equality despite reversed key insertion order
+    expect(projectB).toEqual(projectA);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-03-01T00:00:00.000Z'));
+      const appRun1 = generateAppFiles(projectA);
+      const fullRun1 = generateFullStackBundle(projectA);
+      const jsonRun1 = exportProjectJson(projectA);
+      const cmdRun1 = exportCommandTxt(projectA);
+      const srcZip1 = await generateSourceZip(zipProjectA);
+      const fullZip1 = await generateFullStackZip(zipProjectA);
+
+      // Advance system clock across midnight and months later
+      vi.setSystemTime(new Date('2026-11-19T23:59:59.000Z'));
+      const appRun2 = generateAppFiles(projectB);
+      const fullRun2 = generateFullStackBundle(projectB);
+      const jsonRun2 = exportProjectJson(projectB);
+      const cmdRun2 = exportCommandTxt(projectB);
+      const srcZip2 = await generateSourceZip(zipProjectB);
+      const fullZip2 = await generateFullStackZip(zipProjectB);
+
+      // Exact key ordering (lexicographically sorted)
+      const appKeys1 = Object.keys(appRun1.files);
+      const appKeys2 = Object.keys(appRun2.files);
+      expect(appKeys1).toEqual([...appKeys1].sort());
+      expect(appKeys2).toEqual(appKeys1);
+
+      const fullKeys1 = Object.keys(fullRun1);
+      const fullKeys2 = Object.keys(fullRun2);
+      expect(fullKeys1).toEqual([...fullKeys1].sort());
+      expect(fullKeys2).toEqual(fullKeys1);
+
+      // Sorted dependency lists and package.json dependency keys
+      expect(appRun1.dependencies).toEqual([...appRun1.dependencies].sort());
+      expect(appRun2.dependencies).toEqual(appRun1.dependencies);
+      const pkgDeps = Object.keys(JSON.parse(fullRun1['package.json']).dependencies);
+      expect(pkgDeps).toEqual([...pkgDeps].sort());
+
+      // Byte-identical file maps & hashes
+      expect(hashFileMap(appRun2.files)).toBe(hashFileMap(appRun1.files));
+      expect(hashFileMap(fullRun2)).toBe(hashFileMap(fullRun1));
+      expect(appRun2.files).toEqual(appRun1.files);
+      expect(fullRun2).toEqual(fullRun1);
+      expect(jsonRun2).toBe(jsonRun1);
+      expect(cmdRun2).toBe(cmdRun1);
+
+      // Byte-identical ZIP archives across distinct system times
+      expect(hashBytes(srcZip2)).toBe(hashBytes(srcZip1));
+      expect(hashBytes(fullZip2)).toBe(hashBytes(fullZip1));
+
+      // Even when updatedAt is empty, policy & lockfile emitters must NOT embed wall-clock new Date()
+      const missingDateProject: Project = { ...projectA, createdAt: '', updatedAt: '' };
+      vi.setSystemTime(new Date('2026-01-02T01:02:03.000Z'));
+      const missingDateRun1 = generateFullStackBundle(missingDateProject);
+      vi.setSystemTime(new Date('2027-07-08T19:20:21.000Z'));
+      const missingDateRun2 = generateFullStackBundle(missingDateProject);
+      expect(hashFileMap(missingDateRun2)).toBe(hashFileMap(missingDateRun1));
+      expect(missingDateRun1['src/data/storePolicies.ts']).toBe(missingDateRun2['src/data/storePolicies.ts']);
+      expect(missingDateRun1['server/policies.json']).toBe(missingDateRun2['server/policies.json']);
+      expect(missingDateRun1['template-lock.json']).toBe(missingDateRun2['template-lock.json']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces stripSecrets() across all exported artifacts and preserves hash identity with clean projects', async () => {
+    const clean = createProjectFromCompleteTemplate('project.clothing_store', 'Secret Safe Store');
+    clean.createdAt = '2026-02-01T00:00:00.000Z';
+    clean.updatedAt = '2026-02-01T00:00:00.000Z';
+    clean.presentation = undefined;
+    clean.demoPack = undefined;
+
+    const polluted = structuredClone(clean) as any;
+    const secretValues = [
+      'sk-secret-top-level-9911',
+      'sk-deepseek-secret-9922',
+      'keystore-pass-9933',
+      'key-pass-9944',
+      'private-key-pem-9955',
+      'vnp-secret-key-9966',
+      'signing-pass-9977',
+      'bearer-auth-token-9988',
+    ];
+    polluted.apiKey = secretValues[0];
+    polluted.deepseekApiKey = secretValues[1];
+    polluted.androidConfig.keystorePassword = secretValues[2];
+    polluted.androidConfig.keyPassword = secretValues[3];
+    polluted.theme.privateKey = secretValues[4];
+    const firstCompId = Object.keys(polluted.pages[0].components)[0];
+    polluted.pages[0].components[firstCompId].props.secretKey = secretValues[5];
+    polluted.pages[0].components[firstCompId].props.signingPassword = secretValues[6];
+    polluted.collections[0].seedData[0].authToken = secretValues[7];
+
+    const cleanApp = generateAppFiles(clean);
+    const pollutedApp = generateAppFiles(polluted);
+    const cleanFull = generateFullStackBundle(clean);
+    const pollutedFull = generateFullStackBundle(polluted);
+    const cleanJson = exportProjectJson(clean);
+    const pollutedJson = exportProjectJson(polluted);
+    const cleanCmd = exportCommandTxt(clean);
+    const pollutedCmd = exportCommandTxt(polluted);
+    const zipClean = buildZipTestProject();
+    const pollutedZipSrc = structuredClone(zipClean) as any;
+    pollutedZipSrc.apiKey = secretValues[0];
+    pollutedZipSrc.deepseekApiKey = secretValues[1];
+    const cleanZip = await generateFullStackZip(zipClean);
+    const pollutedZip = await generateFullStackZip(pollutedZipSrc);
+
+    const allExportedText = [
+      ...Object.values(pollutedApp.files),
+      ...Object.values(pollutedFull),
+      pollutedJson,
+      pollutedCmd,
+    ].join('\n');
+
+    for (const secret of secretValues) {
+      expect(allExportedText).not.toContain(secret);
+    }
+
+    // Stripped polluted project produces the exact same deterministic hash as clean project
+    expect(hashFileMap(pollutedApp.files)).toBe(hashFileMap(cleanApp.files));
+    expect(hashFileMap(pollutedFull)).toBe(hashFileMap(cleanFull));
+    expect(pollutedJson).toBe(cleanJson);
+    expect(pollutedCmd).toBe(cleanCmd);
+    expect(hashBytes(pollutedZip)).toBe(hashBytes(cleanZip));
+  });
+
+  it('verifies every relative ./ and ../ import in generated .ts/.tsx/.mjs files resolves to an emitted file across all project archetypes', () => {
+    // Sanity-check resolver fails closed on missing targets, path traversal, and extensionless .mjs imports
+    expect(resolveRelativeImport('src/App.tsx', './does-not-exist', new Set(['src/App.tsx']))).toBeNull();
+    expect(resolveRelativeImport('src/App.tsx', '../../outside', new Set(['src/App.tsx']))).toBeNull();
+    expect(resolveRelativeImport('server/index.mjs', './sales', new Set(['server/sales.mjs']))).toBeNull();
+    expect(resolveRelativeImport('server/index.mjs', './sales.mjs', new Set(['server/sales.mjs']))).toBe('server/sales.mjs');
+
+    const completeProjectIds = defaultRegistry
+      .listAll()
+      .filter((t) => t.manifest.category === 'CompleteProject')
+      .map((t) => t.manifest.id);
+    expect(completeProjectIds.length).toBeGreaterThanOrEqual(10);
+
+    // 1. Audit every complete project template (both standalone app & full-stack bundle)
+    for (const templateId of completeProjectIds) {
+      const project = createProjectFromCompleteTemplate(templateId);
+      assertAllImportsResolve(generateAppFiles(project).files, `app:${templateId}`);
+      assertAllImportsResolve(generateFullStackBundle(project), `fullstack:${templateId}`);
+    }
+
+    // 2. Minimal empty project (no auth, no ecommerce, no seo, no device)
+    const emptyProj = createEmptyProject('Bare Minimal App');
+    assertAllImportsResolve(generateAppFiles(emptyProj).files, 'app:empty');
+    assertAllImportsResolve(generateFullStackBundle(emptyProj), 'fullstack:empty');
+
+    // 3. Auth-only non-ecommerce project (hasAuthCompanion=true, hasStorefrontSales=false, hasEcommerceSupport=false)
+    const authOnlyRes = applyCommands(
+      createEmptyProject('Auth Only App'),
+      [
+        { operation: 'ADD_TEMPLATE', templateId: 'auth.login_form', page: 'Dashboard', componentId: 'login_1' },
+        { operation: 'ADD_TEMPLATE', templateId: 'auth.register_form', page: 'Dashboard', componentId: 'reg_1' },
+      ],
+      defaultRegistry as any,
+    );
+    expect(authOnlyRes.ok).toBe(true);
+    assertAllImportsResolve(generateAppFiles(authOnlyRes.project).files, 'app:auth-only');
+    assertAllImportsResolve(generateFullStackBundle(authOnlyRes.project), 'fullstack:auth-only');
+
+    // 4. Product-detail-only storefront (hasStorefrontSales=true, hasEcommerceSupport=true, hasSeo=false)
+    const detailOnlyRes = applyCommands(
+      createEmptyProject('Detail Only Store'),
+      [
+        { operation: 'ADD_TEMPLATE', templateId: 'ecom.product_detail', page: 'Dashboard', componentId: 'detail_1' },
+      ],
+      defaultRegistry as any,
+    );
+    expect(detailOnlyRes.ok).toBe(true);
+    assertAllImportsResolve(generateAppFiles(detailOnlyRes.project).files, 'app:detail-only');
+    assertAllImportsResolve(generateFullStackBundle(detailOnlyRes.project), 'fullstack:detail-only');
+
+    // 5. All non-CompleteProject templates combined (device + auth + ecom + actions + charts + business)
+    const allIds = defaultRegistry
+      .listAll()
+      .filter((t) => t.manifest.category !== 'CompleteProject')
+      .map((t) => t.manifest.id)
+      .sort();
+    const kitchenSink = buildAllTemplatesProject(allIds, 'Kitchen Sink App');
+    assertAllImportsResolve(generateAppFiles(kitchenSink).files, 'app:kitchen-sink');
+    assertAllImportsResolve(generateFullStackBundle(kitchenSink), 'fullstack:kitchen-sink');
   });
 });

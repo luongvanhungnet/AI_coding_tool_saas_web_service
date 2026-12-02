@@ -28,6 +28,48 @@ export interface GeneratedAppResult {
   dependencies: string[];
 }
 
+const DETERMINISTIC_FALLBACK_TIMESTAMP = '1970-01-01T00:00:00.000Z';
+
+export function canonicalizeJsonValue<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeJsonValue(item)) as unknown as T;
+  }
+  const src = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(src).sort()) {
+    const fieldValue = src[key];
+    if (fieldValue !== undefined) {
+      out[key] = canonicalizeJsonValue(fieldValue);
+    }
+  }
+  return out as T;
+}
+
+export function sortFileMap(files: Record<string, string>): Record<string, string> {
+  const sorted: Record<string, string> = {};
+  for (const key of Object.keys(files).sort()) {
+    sorted[key] = files[key];
+  }
+  return sorted;
+}
+
+export function normalizeProjectForGeneration(rawProject: Project): Project {
+  return canonicalizeJsonValue(stripSecrets(rawProject));
+}
+
+export function resolveDeterministicTimestamp(
+  project: Pick<Project, 'updatedAt' | 'createdAt'>,
+): string {
+  if (typeof project.updatedAt === 'string' && project.updatedAt.trim().length >= 10) {
+    return project.updatedAt;
+  }
+  if (typeof project.createdAt === 'string' && project.createdAt.trim().length >= 10) {
+    return project.createdAt;
+  }
+  return DETERMINISTIC_FALLBACK_TIMESTAMP;
+}
+
 export function collectUsedTemplateIds(project: Project): string[] {
   const used = new Set<string>();
   for (const page of project.pages) {
@@ -72,7 +114,8 @@ ${entries.join(',\n')}
 }
 
 export function generateAppFiles(rawProject: Project, options: { productSeo?: boolean } = {}): GeneratedAppResult {
-  const project = stripSecrets(rawProject);
+  const project = normalizeProjectForGeneration(rawProject);
+  const deterministicUpdatedAt = resolveDeterministicTimestamp(project);
   const usedTemplates = collectUsedTemplateIds(project);
   const hasAuthCompanion = AUTH_COMPANION_TEMPLATES.some(id => usedTemplates.includes(id));
   const hasStorefrontSales = usedTemplates.includes('ecom.product_catalog') || usedTemplates.includes('ecom.product_detail');
@@ -80,30 +123,31 @@ export function generateAppFiles(rawProject: Project, options: { productSeo?: bo
   const slugName = slugify(project.name);
   const story = project.presentation === 'cinematic' ? STOREFRONT_STORIES[project.demoPack ?? 'default'] : undefined;
 
-  const dependencies: Record<string, string> = {
+  const rawDependencies: Record<string, string> = {
+    '@capacitor/core': '^6.2.0',
     '@tanstack/react-query': '^5.108.4',
     react: '^18.3.1',
     'react-dom': '^18.3.1',
-    '@capacitor/core': '^6.2.0',
   };
 
   if (usedTemplates.some((t) => t.startsWith('device.'))) {
-    dependencies['@capacitor/filesystem'] = '^6.0.1';
-    dependencies['@capacitor/share'] = '^6.0.3';
+    rawDependencies['@capacitor/filesystem'] = '^6.0.1';
+    rawDependencies['@capacitor/share'] = '^6.0.3';
   }
+  const dependencies = canonicalizeJsonValue(rawDependencies);
 
   const packageJson = {
     name: slugName,
     version: project.androidConfig.versionName || '1.0.0',
     private: true,
     type: 'module',
-    scripts: {
+    scripts: canonicalizeJsonValue({
       dev: 'vite',
       build: 'tsc --noEmit && vite build',
       preview: 'vite preview',
-    },
+    }),
     dependencies,
-    devDependencies: {
+    devDependencies: canonicalizeJsonValue({
       '@types/react': '^18.3.18',
       '@types/react-dom': '^18.3.5',
       '@vitejs/plugin-react': '^4.3.4',
@@ -112,7 +156,7 @@ export function generateAppFiles(rawProject: Project, options: { productSeo?: bo
       tailwindcss: '^3.4.17',
       typescript: '^5.7.3',
       vite: '^6.1.0',
-    },
+    }),
   };
 
   const packageLock = {
@@ -216,7 +260,7 @@ export default defineConfig({
       {
         lockfileVersion: 1,
         projectId: project.id,
-        generatedAt: project.updatedAt,
+        generatedAt: deterministicUpdatedAt,
         templates: Object.fromEntries(
           usedTemplates.map((id) => [
             id,
@@ -283,7 +327,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   </React.StrictMode>,
 );
 `,
-    'src/projectData.ts': `import type { GeneratedProjectData } from './runtime/dataStore';\n\nexport const PROJECT_DATA: GeneratedProjectData = ${JSON.stringify({ ...project, productSeo: options.productSeo === true || undefined, story, demoCopy: project.demoPack ? { headline: DEMO_PACKS[project.demoPack].headline, subtitle: DEMO_PACKS[project.demoPack].subtitle } : undefined }, null, 2)} as unknown as GeneratedProjectData;\n`,
+    'src/projectData.ts': `import type { GeneratedProjectData } from './runtime/dataStore';\n\nexport const PROJECT_DATA: GeneratedProjectData = ${JSON.stringify(canonicalizeJsonValue({ ...project, productSeo: options.productSeo === true || undefined, story, demoCopy: project.demoPack ? { headline: DEMO_PACKS[project.demoPack].headline, subtitle: DEMO_PACKS[project.demoPack].subtitle } : undefined }), null, 2)} as unknown as GeneratedProjectData;\n`,
     'src/runtime/dataStore.ts': GENERATED_DATA_STORE_TS,
     'src/runtime/AppRuntime.tsx': GENERATED_APP_RUNTIME_TSX,
     'src/components/UsedTemplates.tsx': buildUsedComponentsModule(usedTemplates, hasAuthCompanion),
@@ -384,7 +428,10 @@ export default function App() {
   if (hasAuthCompanion) files['src/components/AuthCompanion.tsx'] = AUTH_COMPANION_TSX;
   if (hasStorefrontSales) files['src/components/StorefrontSales.tsx'] = STOREFRONT_SALES_TSX;
   if (hasEcommerceSupport) {
-    files['src/data/storePolicies.ts'] = buildStorePoliciesDataModule(project);
+    files['src/data/storePolicies.ts'] = buildStorePoliciesDataModule({
+      ...project,
+      updatedAt: deterministicUpdatedAt,
+    });
     files['src/components/SupportCenter.tsx'] = SUPPORT_CENTER_TSX;
     files['src/components/SupportChatWidget.tsx'] = SUPPORT_CHAT_WIDGET_TSX;
   }
@@ -398,7 +445,7 @@ export default function App() {
   }
 
   return {
-    files,
+    files: sortFileMap(files),
     usedTemplates,
     dependencies: Object.keys(dependencies),
   };
