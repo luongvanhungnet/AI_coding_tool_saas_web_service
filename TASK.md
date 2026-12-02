@@ -39,7 +39,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [ ] | `T04` | Structured audit diffing & bounded verification feedback payload | `apps/server`, `packages/core` | P1 | `T02` | `A3` |
 | [x] | `T05` | Ordered schema migration registry (`0.9.0` -> `1.0.0` -> `1.1.0`) | `packages/core` | P1 | — | `B` | (2567ad0, core 16 tests, 81 total) |
 | [x] | `T06` | Static DSL linter (`lintCommandScript`) & `compile-dsl --check` | `packages/core`, `scripts/` | P1 | — | `B` | commit a7bd313, 84 tests |
-| [ ] | `T07` | Deterministic DSL round-trip for advanced e-commerce features | `packages/core` | P1 | `T06` | `B2` |
+| [x] | `T07` | Deterministic DSL round-trip for advanced e-commerce features | `packages/core` | P1 | `T06` | `B2` | commit af92dfc, 22 core tests / 87 total |
 | [ ] | `T08` | Multi-currency minor-unit & rounding-policy hardening | `packages/core` | P1 | — | `B` |
 | [ ] | `T09` | Idempotent SQLite migration runner in exported full-stack stores | `packages/generator` | P0 | — | `C` |
 | [ ] | `T10` | Structured JSON logging, redaction & `/api/health/ready` in exports | `packages/generator` | P1 | `T09` | `C2` |
@@ -210,7 +210,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T07 — Deterministic DSL round-trip for advanced e-commerce features
+### [x] T07 — Deterministic DSL round-trip for advanced e-commerce features — commit af92dfc, 22 core tests / 87 total pass
 - **Workspace**: `packages/core`
 - **Priority**: P1 | **Depends On**: `T06` | **Parallel Group**: `B2`
 - **Target Files**:
