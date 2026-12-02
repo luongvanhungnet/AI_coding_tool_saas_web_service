@@ -69,7 +69,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T34` | Auth companion PBKDF2 constant-time verify & session revocation | `packages/generator`, `packages/core` | P1 | `T10` | `I2` | commit fc36b72, 55 core+storeSecurity / 263 total |
 | [x] | `T35` | Deterministic `generateAppFiles()` hash & zero-placeholder-import audit | `packages/generator` | P2 | `T14`, `T33` | `I2` | commit ce1d0d0, 18 generator / 266 total |
 | [x] | `T36` | CompleteProject templates (`15` presets) schema & DSL lint suite | `packages/templates`, `packages/core` | P1 | `T15` | `J` | commit ee8132f, 107 templates / 282 total |
-| [ ] | `T37` | Studio store undo/redo, selection reset & dirty-state unit tests | `apps/studio` | P1 | `T18` | `J` |
+| [x] | `T37` | Studio store undo/redo, selection reset & dirty-state unit tests | `apps/studio` | P1 | `T18` | `J` | commit 0d37b3e, 8 store / 290 total |
 | [ ] | `T38` | Preview namespace isolation & store reset collision guard | `apps/studio` | P1 | — | `J` |
 | [ ] | `T39` | Safe download & ZIP export filename sanitization + secret guard | `apps/studio` | P1 | `T15` | `J2` |
 | [ ] | `T40` | DataManager & CommandEditor inline validation & CSV/JSON import guard | `apps/studio` | P2 | `T37` | `J2` |
@@ -883,7 +883,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T37 — Studio store undo/redo, selection reset & dirty-state unit tests
+### [x] T37 — Studio store undo/redo, selection reset & dirty-state unit tests — commit 0d37b3e, 8 store / 290 total pass
 - **Workspace**: `apps/studio`
 - **Priority**: P1 | **Depends On**: `T18` | **Parallel Group**: `J`
 - **Target Files**:
