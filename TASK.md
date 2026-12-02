@@ -55,7 +55,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T20` | Unified agent verification harness (`scripts/verify-all.mjs --json`) | `scripts/`, root | P0 | `T06`, `T09`, `T10`, `T15` | `F` | commit d89d86b, 5/5 offline stages / 213 total |
 | [x] | `T21` | Action engine recursion guard, safe expression eval & trace log | `packages/core` | P1 | — | `G` | commit ed2cc63, 26 core / 217 total |
 | [x] | `T22` | History manager snapshot compaction & bounded stack cap | `packages/core` | P1 | — | `G` | commit b47e718, 30 core / 221 total |
-| [ ] | `T23` | Security validator hardening (`assertSafeObject`, `sanitizeCsvCell`, `isSafeUrl`) | `packages/core` | P0 | — | `G` |
+| [x] | `T23` | Security validator hardening (`assertSafeObject`, `sanitizeCsvCell`, `isSafeUrl`) | `packages/core` | P0 | — | `G` | commit 25287c6, 35 core / 226 total |
 | [ ] | `T24` | Template lockfile integrity verifier (`verifyTemplateLock`) | `packages/core` | P1 | `T05` | `G2` |
 | [ ] | `T25` | Commerce coupon redemption caps, min-subtotal & CSV export hardening | `packages/core` | P1 | `T08` | `G2` |
 | [ ] | `T26` | AES-256-GCM key rotation & tamper/wrong-key error handling | `apps/server` | P1 | `T01` | `H` |
@@ -598,7 +598,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T23 — Security validator hardening (`assertSafeObject`, `sanitizeCsvCell`, `isSafeUrl`)
+### [x] T23 — Security validator hardening (`assertSafeObject`, `sanitizeCsvCell`, `isSafeUrl`) — `25287c6`, 35 core / 226 total tests pass
 - **Workspace**: `packages/core`
 - **Priority**: P0 | **Depends On**: None | **Parallel Group**: `G`
 - **Target Files**:
