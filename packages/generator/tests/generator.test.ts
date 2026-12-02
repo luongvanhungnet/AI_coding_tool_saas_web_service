@@ -12,6 +12,14 @@ import { createProjectFromCompleteTemplate, defaultRegistry } from '@templatefor
 import { COMPONENT_SNIPPETS } from '../src/emitters/coreEmitters.js';
 import { DOMAIN_SNIPPETS, getActionSnippet } from '../src/emitters/domainEmitters.js';
 import {
+  ALLOWED_TICKET_TRANSITIONS,
+  canTransitionTicketStatus,
+  INVALID_TICKET_TRANSITION_CODE,
+  sanitizeSupportText,
+  SUPPORT_LIMITS,
+  validateTicketTransition,
+} from '../src/emitters/supportContracts.js';
+import {
   exportCommandTxt,
   exportProjectJson,
   generateAppFiles,
@@ -1180,6 +1188,479 @@ describe('packages/generator — Studio-vs-Generator 100-template parity audit',
       expect(distAssets.some((f) => f.endsWith('.js'))).toBe(true);
       expect(distAssets.some((f) => f.endsWith('.css'))).toBe(true);
     } finally {
+      fs.rmSync(tempAppDir, { recursive: true, force: true });
+    }
+  }, 30000);
+});
+
+describe('T32 — Exported support ticket lifecycle, rate limiting & admin reply workflow', () => {
+  it('validates support ticket state transitions and sanitizes XSS payloads in supportContracts', () => {
+    // Primary lifecycle chain: open -> in_progress -> resolved -> closed
+    expect(canTransitionTicketStatus('open', 'in_progress')).toBe(true);
+    expect(canTransitionTicketStatus('in_progress', 'resolved')).toBe(true);
+    expect(canTransitionTicketStatus('resolved', 'closed')).toBe(true);
+    expect(canTransitionTicketStatus('open', 'waiting_customer')).toBe(true);
+    expect(canTransitionTicketStatus('waiting_customer', 'open')).toBe(true);
+    expect(canTransitionTicketStatus('resolved', 'open')).toBe(true);
+
+    // Invalid backwards, self, and terminal transitions
+    expect(canTransitionTicketStatus('in_progress', 'open')).toBe(false);
+    expect(canTransitionTicketStatus('resolved', 'in_progress')).toBe(false);
+    expect(canTransitionTicketStatus('resolved', 'waiting_customer')).toBe(false);
+    expect(canTransitionTicketStatus('open', 'open')).toBe(false);
+    for (const target of ['open', 'in_progress', 'waiting_customer', 'resolved', 'closed']) {
+      const res = validateTicketTransition('closed', target);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.status).toBe(409);
+        expect(res.code).toBe(INVALID_TICKET_TRANSITION_CODE);
+        expect(res.allowed).toEqual([]);
+      }
+    }
+
+    const unknownRes = validateTicketTransition('open', 'bogus_status');
+    expect(unknownRes.ok).toBe(false);
+    if (!unknownRes.ok) {
+      expect(unknownRes.status).toBe(400);
+      expect(unknownRes.code).toBe('INVALID_TICKET_STATUS');
+    }
+
+    expect(ALLOWED_TICKET_TRANSITIONS.closed).toEqual([]);
+    expect(SUPPORT_LIMITS.minSubjectLength).toBe(3);
+    expect(SUPPORT_LIMITS.maxSubjectLength).toBe(140);
+    expect(SUPPORT_LIMITS.minMessageLength).toBe(2);
+    expect(SUPPORT_LIMITS.maxMessageLength).toBe(2000);
+
+    // XSS sanitization cases
+    expect(sanitizeSupportText('<script>alert("xss")</script>Hỏi đơn hàng')).toBe('Hỏi đơn hàng');
+    expect(sanitizeSupportText('<scr<script>ipt>alert(1)</scr</script>ipt>Xin chào')).toBe('Xin chào');
+    expect(sanitizeSupportText('<img src=x onerror=alert(1)>Cần hỗ trợ')).toBe('Cần hỗ trợ');
+    expect(sanitizeSupportText('<svg/onload=alert(1)>')).toBe('');
+    expect(sanitizeSupportText('<style>body{display:none}</style>Nội dung')).toBe('Nội dung');
+    expect(sanitizeSupportText('ja\x00vascript:alert(1) data:text/html,boom')).not.toMatch(/javascript:|data:text\/html/i);
+    expect(sanitizeSupportText('2 < 5 & 5 > 3')).toBe('2 &lt; 5 & 5 &gt; 3');
+  });
+
+  it('enforces ticket status transitions, admin auth (401/403), input bounds, XSS sanitization, PII protection, rate limits, and reply persistence', async () => {
+    const project = createProjectFromCompleteTemplate('project.clothing_store', 'Support Lifecycle Store');
+    const files = generateFullStackBundle(project);
+    expect(files['server/support.mjs']).toBeTruthy();
+
+    const tempAppDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-gen-t32-'));
+    let serverProc: ReturnType<typeof spawn> | null = null;
+    try {
+      for (const [rel, content] of Object.entries(files)) {
+        const dest = path.join(tempAppDir, rel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, content, 'utf8');
+      }
+      const distDir = path.join(tempAppDir, 'dist');
+      fs.mkdirSync(distDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(distDir, 'index.html'),
+        '<!doctype html><html><body><div id="root">Support Store</div></body></html>',
+        'utf8',
+      );
+      const rootNodeModules = path.resolve(process.cwd(), 'node_modules');
+      fs.symlinkSync(rootNodeModules, path.join(tempAppDir, 'node_modules'), 'junction');
+
+      const port = await new Promise<number>((resolve, reject) => {
+        const srv = net.createServer();
+        srv.listen(0, '127.0.0.1', () => {
+          const addr = srv.address();
+          const p = typeof addr === 'object' && addr ? addr.port : 0;
+          srv.close(() => resolve(p));
+        });
+        srv.on('error', reject);
+      });
+
+      serverProc = spawn(process.execPath, ['server/index.mjs'], {
+        cwd: tempAppDir,
+        env: { ...process.env, PORT: String(port), HOST: '127.0.0.1' },
+        stdio: 'pipe',
+      });
+
+      const baseUrl = `http://127.0.0.1:${port}`;
+      let ready = false;
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        if (serverProc.exitCode !== null) break;
+        try {
+          const r = await fetch(`${baseUrl}/api/health/ready`);
+          if (r.ok) {
+            ready = true;
+            break;
+          }
+        } catch {
+          // wait
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(ready).toBe(true);
+
+      // 1. Public guest ticket creation: never exposes email/phone PII and sanitizes XSS
+      const guestCreateRes = await fetch(`${baseUrl}/api/support/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: '<svg onload=alert(1)>Guest Customer',
+          customerEmail: 'guest.pii@example.com',
+          customerPhone: '+84901234567',
+          phone: '0901234567',
+          category: 'shipping',
+          orderRef: '<b>ORD-9001</b>',
+          subject: '<script>alert("xss")</script>Hỏi tình trạng đơn hàng',
+          message: '<img src=x onerror=alert(1)>Đơn hàng cần kiểm tra tiến độ',
+        }),
+      });
+      expect(guestCreateRes.status).toBe(201);
+      const guestRaw = await guestCreateRes.text();
+      expect(guestRaw).not.toContain('guest.pii@example.com');
+      expect(guestRaw).not.toContain('+84901234567');
+      expect(guestRaw).not.toContain('0901234567');
+      expect(guestRaw).not.toContain('customerEmail');
+      expect(guestRaw).not.toContain('customerPhone');
+      expect(guestRaw).not.toContain('<script');
+      const guestJson = JSON.parse(guestRaw) as any;
+      expect(guestJson.ok).toBe(true);
+      expect(guestJson.ticket.status).toBe('open');
+      expect(guestJson.ticket.subject).toBe('Hỏi tình trạng đơn hàng');
+      expect(guestJson.ticket.orderRef).toBe('ORD-9001');
+
+      // Public policies endpoint also never leaks customer PII
+      const pubPoliciesRaw = await (await fetch(`${baseUrl}/api/policies`)).text();
+      expect(pubPoliciesRaw).not.toContain('guest.pii@example.com');
+      expect(pubPoliciesRaw).not.toContain('0901234567');
+
+      // 2. Input length bounds & pure-XSS rejection
+      const shortSubjectRes = await fetch(`${baseUrl}/api/support/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Valid User',
+          customerEmail: 'bounds@example.com',
+          category: 'order',
+          subject: 'ab',
+          message: 'Valid message body',
+        }),
+      });
+      expect(shortSubjectRes.status).toBe(400);
+
+      const xssOnlySubjectRes = await fetch(`${baseUrl}/api/support/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Valid User',
+          customerEmail: 'bounds@example.com',
+          category: 'order',
+          subject: '<script>alert(1)</script>',
+          message: 'Valid message body',
+        }),
+      });
+      expect(xssOnlySubjectRes.status).toBe(400);
+
+      const longSubjectRes = await fetch(`${baseUrl}/api/support/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Valid User',
+          customerEmail: 'bounds@example.com',
+          category: 'order',
+          subject: 'S'.repeat(141),
+          message: 'Valid message body',
+        }),
+      });
+      expect(longSubjectRes.status).toBe(400);
+
+      const longMessageRes = await fetch(`${baseUrl}/api/support/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Valid User',
+          customerEmail: 'bounds@example.com',
+          category: 'order',
+          subject: 'Valid subject',
+          message: 'M'.repeat(2001),
+        }),
+      });
+      expect(longMessageRes.status).toBe(400);
+
+      const xssOnlyMessageRes = await fetch(`${baseUrl}/api/support/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Valid User',
+          customerEmail: 'bounds@example.com',
+          category: 'order',
+          subject: 'Valid subject',
+          message: '<svg onload=alert(1)>',
+        }),
+      });
+      expect(xssOnlyMessageRes.status).toBe(400);
+
+      // 3. Register customer and create authenticated ticket
+      const regCust = (await (
+        await fetch(`${baseUrl}/api/auth/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Linh Customer', email: 'linh.t32@example.com', password: 'Password123!' }),
+        })
+      ).json()) as any;
+      expect(regCust.ok).toBe(true);
+      const custToken = regCust.token as string;
+
+      const custTicketRes = await fetch(`${baseUrl}/api/support/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+        body: JSON.stringify({
+          category: 'returns',
+          orderRef: 'ORD-T32',
+          subject: '<scr<script>ipt>alert(1)</scr</script>ipt>Đổi sản phẩm bị lỗi',
+          message: 'Vui lòng hỗ trợ đổi size <img src=x onerror=alert(1)> javascript:alert(2)',
+        }),
+      });
+      expect(custTicketRes.status).toBe(201);
+      const custTicketData = (await custTicketRes.json()) as any;
+      const ticketId = custTicketData.ticket.id as string;
+      expect(custTicketData.ticket.status).toBe('open');
+      expect(custTicketData.ticket.subject).toBe('Đổi sản phẩm bị lỗi');
+      expect(custTicketData.message.body).not.toContain('<img');
+      expect(custTicketData.message.body).not.toContain('onerror');
+      expect(custTicketData.message.body).not.toContain('javascript:');
+      expect(custTicketData.message.body).toContain('Vui lòng hỗ trợ đổi size');
+
+      // 4. Unauthorized admin access rejection (401 unauthenticated, 403 non-admin customer)
+      expect((await fetch(`${baseUrl}/api/admin/support/tickets`)).status).toBe(401);
+      expect((await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}`)).status).toBe(401);
+      expect(
+        (
+          await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/messages`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ body: 'Unauth reply' }),
+          })
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/status`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'in_progress' }),
+          })
+        ).status,
+      ).toBe(401);
+
+      expect(
+        (
+          await fetch(`${baseUrl}/api/admin/support/tickets`, {
+            headers: { Authorization: `Bearer ${custToken}` },
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}`, {
+            headers: { Authorization: `Bearer ${custToken}` },
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/messages`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+            body: JSON.stringify({ body: 'Customer trying admin reply' }),
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/status`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+            body: JSON.stringify({ status: 'in_progress' }),
+          })
+        ).status,
+      ).toBe(403);
+
+      // 5. Admin login, list all tickets, enforce valid lifecycle transitions & admin reply workflow
+      const adminLogin = (await (
+        await fetch(`${baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'admin@store.com', password: 'Admin1234!' }),
+        })
+      ).json()) as any;
+      expect(adminLogin.ok).toBe(true);
+      const adminToken = adminLogin.token as string;
+
+      const adminListRes = await fetch(`${baseUrl}/api/admin/support/tickets`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(adminListRes.status).toBe(200);
+      const adminListData = (await adminListRes.json()) as any;
+      expect(adminListData.tickets.length).toBeGreaterThanOrEqual(2);
+      expect(adminListData.tickets.some((t: any) => t.id === ticketId)).toBe(true);
+
+      // open -> in_progress (valid)
+      const toInProgress = await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ status: 'in_progress' }),
+      });
+      expect(toInProgress.status).toBe(200);
+      expect(((await toInProgress.json()) as any).ticket.status).toBe('in_progress');
+
+      // in_progress -> open (invalid backwards transition -> 409)
+      const backToOpen = await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ status: 'open' }),
+      });
+      expect(backToOpen.status).toBe(409);
+      const backToOpenData = (await backToOpen.json()) as any;
+      expect(backToOpenData.code).toBe('INVALID_TICKET_TRANSITION');
+      expect(backToOpenData.from).toBe('in_progress');
+      expect(backToOpenData.to).toBe('open');
+      expect(Array.isArray(backToOpenData.allowed)).toBe(true);
+
+      // in_progress -> in_progress (redundant self-transition -> 409)
+      const selfTransition = await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ status: 'in_progress' }),
+      });
+      expect(selfTransition.status).toBe(409);
+
+      // Admin reply + transition in_progress -> resolved with XSS sanitization
+      const adminReplyRes = await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({
+          body: '<iframe src="javascript:alert(1)"></iframe>Đã xác nhận đổi size và gửi hàng mới.',
+          status: 'resolved',
+          isInternal: false,
+        }),
+      });
+      expect(adminReplyRes.status).toBe(201);
+      const adminReplyData = (await adminReplyRes.json()) as any;
+      expect(adminReplyData.ok).toBe(true);
+      expect(adminReplyData.ticket.status).toBe('resolved');
+      expect(adminReplyData.message.body).toBe('Đã xác nhận đổi size và gửi hàng mới.');
+      expect(adminReplyData.message.body).not.toContain('<iframe');
+      expect(adminReplyData.message.body).not.toContain('javascript:');
+
+      // resolved -> in_progress via status PATCH or reply status is rejected (409)
+      const resolvedToInProgress = await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ status: 'in_progress' }),
+      });
+      expect(resolvedToInProgress.status).toBe(409);
+      expect(((await resolvedToInProgress.json()) as any).code).toBe('INVALID_TICKET_TRANSITION');
+
+      const badReplyTransition = await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ body: 'Should not save on bad transition', status: 'waiting_customer' }),
+      });
+      expect(badReplyTransition.status).toBe(409);
+
+      // Defense-in-depth: even if raw XSS is written directly to SQLite, API output sanitizes it
+      const dbPath = path.join(tempAppDir, 'server', 'app-data.sqlite');
+      const db = new DatabaseSync(dbPath);
+      db.prepare(
+        "INSERT INTO support_messages (id, ticket_id, sender_role, sender_name, body, is_internal, created_at) VALUES (?, ?, 'admin', 'Support', '<script>steal()</script>Stored row text', 0, ?)",
+      ).run('msg_raw_xss_probe', ticketId, new Date().toISOString());
+      db.close();
+
+      const custDetailRes = await fetch(`${baseUrl}/api/support/tickets/${ticketId}`, {
+        headers: { Authorization: `Bearer ${custToken}` },
+      });
+      expect(custDetailRes.status).toBe(200);
+      const custDetailRaw = await custDetailRes.text();
+      expect(custDetailRaw).not.toContain('<script>');
+      expect(custDetailRaw).not.toContain('steal()');
+      expect(custDetailRaw).not.toContain('admin@store.com');
+      const custDetail = JSON.parse(custDetailRaw) as any;
+      expect(custDetail.ticket.status).toBe('resolved');
+      expect(custDetail.messages.some((m: any) => m.body === 'Đã xác nhận đổi size và gửi hàng mới.')).toBe(true);
+      expect(custDetail.messages.some((m: any) => m.body === 'Stored row text')).toBe(true);
+
+      // resolved -> closed (valid terminal transition)
+      const toClosed = await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ status: 'closed' }),
+      });
+      expect(toClosed.status).toBe(200);
+      expect(((await toClosed.json()) as any).ticket.status).toBe('closed');
+
+      // closed -> any status is rejected with 409 (terminal state)
+      const reopenClosed = await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ status: 'open' }),
+      });
+      expect(reopenClosed.status).toBe(409);
+      const reopenClosedData = (await reopenClosed.json()) as any;
+      expect(reopenClosedData.code).toBe('INVALID_TICKET_TRANSITION');
+      expect(reopenClosedData.allowed).toEqual([]);
+
+      // Public admin reply on closed ticket rejected with 409
+      const adminReplyClosed = await fetch(`${baseUrl}/api/admin/support/tickets/${ticketId}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ body: 'Public reply after close', isInternal: false }),
+      });
+      expect(adminReplyClosed.status).toBe(409);
+
+      // Customer reply on closed ticket rejected with 409
+      const custReplyClosed = await fetch(`${baseUrl}/api/support/tickets/${ticketId}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+        body: JSON.stringify({ body: 'Customer reply after close' }),
+      });
+      expect(custReplyClosed.status).toBe(409);
+
+      // 6. Rate limiting: 5 writes allowed per minute, 6th rejected with 429
+      const regRate = (await (
+        await fetch(`${baseUrl}/api/auth/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Rate User', email: 'rate.t32@example.com', password: 'Password123!' }),
+        })
+      ).json()) as any;
+      const rateToken = regRate.token as string;
+      for (let i = 1; i <= 5; i += 1) {
+        const r = await fetch(`${baseUrl}/api/support/tickets`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rateToken}` },
+          body: JSON.stringify({
+            category: 'other',
+            subject: `Rate test ticket #${i}`,
+            message: `Checking rate limit attempt ${i}.`,
+          }),
+        });
+        expect(r.status).toBe(201);
+      }
+      const rateExceeded = await fetch(`${baseUrl}/api/support/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rateToken}` },
+        body: JSON.stringify({
+          category: 'other',
+          subject: 'Rate test ticket #6',
+          message: 'Must be rate limited.',
+        }),
+      });
+      expect(rateExceeded.status).toBe(429);
+      const rateExceededData = (await rateExceeded.json()) as any;
+      expect(rateExceededData.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+    } finally {
+      if (serverProc && serverProc.exitCode === null) {
+        serverProc.kill();
+      }
+      await new Promise((r) => setTimeout(r, 150));
       fs.rmSync(tempAppDir, { recursive: true, force: true });
     }
   }, 30000);
