@@ -9,7 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import Fastify from 'fastify';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { AUTH_COMPANION_SENSITIVE_PROFILE_KEYS } from '@templateforge/core';
 import { createProjectFromCompleteTemplate } from '@templateforge/templates';
 import { generateFullStackBundle } from '../src/index.js';
 
@@ -1051,6 +1052,263 @@ describe('generated store defensive security & spam foundations', () => {
     } finally {
       await stopServer(serverProc);
       await new Promise<void>((resolve) => mockDeepSeek.close(() => resolve()));
+      fs.rmSync(tempAppDir, { recursive: true, force: true });
+    }
+  }, 45000);
+
+  it('verifies constant-time password hashing, explicit session expiration, logout revocation, and clean user profiles in emitted security + auth companion modules (T34)', async () => {
+    const project = createProjectFromCompleteTemplate('project.clothing_store', 'Auth Companion Unit Store');
+    const files = generateFullStackBundle(project);
+    expect(files['server/security.mjs']).toBeTruthy();
+    expect(files['src/components/AuthCompanion.tsx']).toBeTruthy();
+    expect(files['src/components/AuthCompanion.tsx']).toMatch(/session\|expired\|revoked/i);
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-auth-t34-unit-'));
+    const memDb = new DatabaseSync(':memory:');
+    const timingSpy = vi.spyOn(crypto, 'timingSafeEqual');
+
+    try {
+      const secPath = path.join(tempDir, 'server', 'security.mjs');
+      fs.mkdirSync(path.dirname(secPath), { recursive: true });
+      fs.writeFileSync(secPath, files['server/security.mjs'], 'utf8');
+
+      const sec = await import(pathToFileURL(secPath).href);
+
+      // 1. Constant-time password verify on equal-length buffers & invalid password/hash rejection
+      const pw = sec.hashPassword('CorrectStorePass#2026');
+      expect(pw.salt).toMatch(/^[0-9a-f]{32}$/);
+      expect(pw.hash).toMatch(/^[0-9a-f]{64}$/);
+
+      timingSpy.mockClear();
+      expect(sec.verifyPassword('CorrectStorePass#2026', pw.salt, pw.hash)).toBe(true);
+      expect(timingSpy).toHaveBeenCalledTimes(1);
+      expect(timingSpy.mock.calls[0][0].byteLength).toBe(32);
+      expect(timingSpy.mock.calls[0][1].byteLength).toBe(32);
+
+      timingSpy.mockClear();
+      expect(sec.verifyPassword('WrongStorePass#2026', pw.salt, pw.hash)).toBe(false);
+      expect(timingSpy).toHaveBeenCalledTimes(1);
+      expect(timingSpy.mock.calls[0][0].byteLength).toBe(32);
+      expect(timingSpy.mock.calls[0][1].byteLength).toBe(32);
+
+      // Unequal length / empty / non-string expected hashes fail safely without RangeError
+      timingSpy.mockClear();
+      expect(sec.verifyPassword('CorrectStorePass#2026', pw.salt, pw.hash.slice(0, 32))).toBe(false);
+      expect(sec.verifyPassword('CorrectStorePass#2026', pw.salt, '')).toBe(false);
+      expect(sec.verifyPassword(null, pw.salt, pw.hash)).toBe(false);
+      expect(timingSpy).not.toHaveBeenCalled();
+
+      // 2. Explicit session expiration (token exp & DB expires_at) and revocation
+      memDb.exec(`
+        CREATE TABLE users (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          email TEXT UNIQUE NOT NULL,
+          role TEXT NOT NULL DEFAULT 'user',
+          salt TEXT NOT NULL,
+          hash TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+      `);
+      sec.ensureSessionSchema(memDb);
+      memDb
+        .prepare('INSERT INTO users (id, name, email, role, salt, hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run('u_t34', 'T34 Member', 'member@example.com', 'user', pw.salt, pw.hash, '2026-01-01T00:00:00.000Z');
+
+      const secret = 'k'.repeat(32);
+      // Already-expired token (ttlMs <= 0) is rejected immediately
+      const expiredMgr = sec.createSessionManager({ db: memDb, secret, ttlMs: -1000 });
+      const alreadyExpiredTok = expiredMgr.issueToken({
+        id: 'u_t34',
+        email: 'member@example.com',
+        role: 'user',
+        name: 'T34 Member',
+      });
+      expect(expiredMgr.authenticate(`Bearer ${alreadyExpiredTok}`)).toBeNull();
+
+      // Short-lived token succeeds before expiry and fails once past expiresAt
+      const shortMgr = sec.createSessionManager({ db: memDb, secret, ttlMs: 35 });
+      const shortTok = shortMgr.issueToken({
+        id: 'u_t34',
+        email: 'member@example.com',
+        role: 'user',
+        name: 'T34 Member',
+      });
+      const authedBefore = shortMgr.authenticate(`Bearer ${shortTok}`);
+      expect(authedBefore).toEqual({
+        id: 'u_t34',
+        name: 'T34 Member',
+        email: 'member@example.com',
+        role: 'user',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+      for (const forbiddenKey of AUTH_COMPANION_SENSITIVE_PROFILE_KEYS) {
+        expect(Object.prototype.hasOwnProperty.call(authedBefore, forbiddenKey)).toBe(false);
+      }
+
+      await new Promise((r) => setTimeout(r, 50));
+      expect(shortMgr.authenticate(`Bearer ${shortTok}`)).toBeNull();
+
+      // Long-lived token whose SQLite sessions.expires_at is moved to the past is rejected
+      const longMgr = sec.createSessionManager({ db: memDb, secret, ttlMs: 60_000 });
+      const dbExpireTok = longMgr.issueToken({
+        id: 'u_t34',
+        email: 'member@example.com',
+        role: 'user',
+        name: 'T34 Member',
+      });
+      expect(longMgr.authenticate(`Bearer ${dbExpireTok}`)).toBeTruthy();
+      memDb.prepare('UPDATE sessions SET expires_at = ? WHERE user_id = ?').run(Date.now() - 5000, 'u_t34');
+      expect(longMgr.authenticate(`Bearer ${dbExpireTok}`)).toBeNull();
+
+      // Revocation invalidates token and idempotent second revoke returns false
+      const revTok = longMgr.issueToken({
+        id: 'u_t34',
+        email: 'member@example.com',
+        role: 'user',
+        name: 'T34 Member',
+      });
+      expect(longMgr.authenticate(`Bearer ${revTok}`)).toBeTruthy();
+      expect(longMgr.revoke(`Bearer ${revTok}`)).toBe(true);
+      expect(longMgr.revoke(`Bearer ${revTok}`)).toBe(false);
+      expect(longMgr.authenticate(`Bearer ${revTok}`)).toBeNull();
+
+      // Tampered token signature is rejected
+      const [payload, sig] = revTok.split('.');
+      const tampered = `${payload}.${sig.slice(0, -1)}${sig.endsWith('A') ? 'B' : 'A'}`;
+      expect(longMgr.authenticate(`Bearer ${tampered}`)).toBeNull();
+    } finally {
+      timingSpy.mockRestore();
+      memDb.close();
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects invalid passwords, expired SQLite sessions, and revoked logout tokens with 401 while keeping user profiles free of secrets/hashes (T34)', async () => {
+    const project = createProjectFromCompleteTemplate('project.clothing_store', 'Auth Revocation Store');
+    const files = generateFullStackBundle(project);
+    const tempAppDir = writeBundleToTempDir(files, 'tf-auth-t34-srv-');
+    let serverProc: ChildProcess | null = null;
+
+    const assertCleanUserProfile = (user: Record<string, unknown>) => {
+      expect(Object.keys(user).sort()).toEqual(['createdAt', 'email', 'id', 'name', 'role']);
+      for (const forbiddenKey of AUTH_COMPANION_SENSITIVE_PROFILE_KEYS) {
+        expect(Object.prototype.hasOwnProperty.call(user, forbiddenKey)).toBe(false);
+      }
+    };
+
+    try {
+      const port = await getFreePort();
+      const baseUrl = `http://127.0.0.1:${port}`;
+      serverProc = spawn(process.execPath, ['server/index.mjs'], {
+        cwd: tempAppDir,
+        env: {
+          ...process.env,
+          PORT: String(port),
+          HOST: '127.0.0.1',
+          AUTH_SECRET: 't34-auth-test-secret-with-at-least-32-chars',
+          RATE_LIMIT_LOGIN_MAX: '20',
+          RATE_LIMIT_REGISTER_MAX: '20',
+        },
+        stdio: 'pipe',
+      });
+
+      expect(await waitForServerReady(baseUrl, serverProc)).toBe(true);
+
+      // 1. Register user and verify profile payload has zero password hash / session secret fields
+      const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'T34 Shopper',
+          email: 't34.shopper@example.com',
+          password: 'ValidPassword#123',
+        }),
+      });
+      expect(regRes.status).toBe(200);
+      const regBody = (await regRes.json()) as { ok: boolean; user: Record<string, unknown>; token: string };
+      expect(regBody.ok).toBe(true);
+      assertCleanUserProfile(regBody.user);
+
+      // 2. Invalid password returns 401 with no token or user leakage
+      const badPwRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 't34.shopper@example.com',
+          password: 'WrongPassword#999',
+        }),
+      });
+      expect(badPwRes.status).toBe(401);
+      const badPwBody = (await badPwRes.json()) as Record<string, unknown>;
+      expect(badPwBody.ok).toBe(false);
+      expect(badPwBody.token).toBeUndefined();
+      expect(badPwBody.user).toBeUndefined();
+
+      // 3. Valid login + /api/auth/me return clean profile payloads
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 't34.shopper@example.com',
+          password: 'ValidPassword#123',
+        }),
+      });
+      expect(loginRes.status).toBe(200);
+      const loginBody = (await loginRes.json()) as { ok: boolean; user: Record<string, unknown>; token: string };
+      assertCleanUserProfile(loginBody.user);
+
+      const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${loginBody.token}` },
+      });
+      expect(meRes.status).toBe(200);
+      const meBody = (await meRes.json()) as { ok: boolean; user: Record<string, unknown> };
+      assertCleanUserProfile(meBody.user);
+
+      // 4. Server-side logout revokes only that session token; subsequent calls fail with 401
+      const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${loginBody.token}` },
+      });
+      expect(logoutRes.status).toBe(200);
+
+      const revokedMe = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${loginBody.token}` },
+      });
+      expect(revokedMe.status).toBe(401);
+
+      const revokedReview = await fetch(`${baseUrl}/api/reviews`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${loginBody.token}`,
+        },
+        body: JSON.stringify({ productId: 'cl_1', rating: 5, comment: 'Should fail 401' }),
+      });
+      expect(revokedReview.status).toBe(401);
+
+      // Registration token is a distinct session and remains valid until expired
+      const otherSessionMe = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${regBody.token}` },
+      });
+      expect(otherSessionMe.status).toBe(200);
+
+      // 5. Expiring session expires_at in SQLite causes /api/auth/me to fail with 401
+      const sqliteDb = new DatabaseSync(path.join(tempAppDir, 'server', 'app-data.sqlite'));
+      try {
+        sqliteDb
+          .prepare('UPDATE sessions SET expires_at = ? WHERE user_id = ?')
+          .run(Date.now() - 10_000, String(regBody.user.id));
+      } finally {
+        sqliteDb.close();
+      }
+
+      const expiredMe = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${regBody.token}` },
+      });
+      expect(expiredMe.status).toBe(401);
+    } finally {
+      await stopServer(serverProc);
       fs.rmSync(tempAppDir, { recursive: true, force: true });
     }
   }, 45000);

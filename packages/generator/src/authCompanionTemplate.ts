@@ -8,10 +8,11 @@ type AuthInputField = 'name' | 'email' | 'password' | 'confirm';
 type AuthErrorField = AuthInputField | 'form';
 
 function resolveField(message: string): AuthErrorField {
+  if (/^(invalid credentials\.?|invalid email or password\.?)$/i.test(message)) return 'password';
   if (/confirm|do not match/i.test(message)) return 'confirm';
   if (/email address|\bemail\b/i.test(message)) return 'email';
   if (/\bname\b/i.test(message)) return 'name';
-  if (/service|network|try again later/i.test(message)) return 'form';
+  if (/service|network|try again later|session|expired|revoked|signed in|unauthorized/i.test(message)) return 'form';
   return 'password';
 }
 

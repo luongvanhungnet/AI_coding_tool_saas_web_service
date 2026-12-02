@@ -1,5 +1,40 @@
+import type { AuthUser } from '../registry/types.js';
+
 export const AUTH_COMPANION_FILE = 'auth-shadow-companion.png';
 export const AUTH_COMPANION_TEMPLATES = ['auth.login_form', 'auth.register_form'] as const;
+
+export const AUTH_COMPANION_SENSITIVE_PROFILE_KEYS = [
+  'salt',
+  'hash',
+  'saltHex',
+  'hashHex',
+  'password',
+  'token',
+  'tokenHash',
+  'token_hash',
+  'secret',
+] as const;
+
+export type AuthCompanionErrorField = 'name' | 'email' | 'password' | 'confirm' | 'form';
+
+export function resolveAuthCompanionErrorField(message: string): AuthCompanionErrorField {
+  if (/^(invalid credentials\.?|invalid email or password\.?)$/i.test(message)) return 'password';
+  if (/confirm|do not match/i.test(message)) return 'confirm';
+  if (/email address|\bemail\b/i.test(message)) return 'email';
+  if (/\bname\b/i.test(message)) return 'name';
+  if (/service|network|try again later|session|expired|revoked|signed in|unauthorized/i.test(message)) return 'form';
+  return 'password';
+}
+
+export function sanitizeAuthUserProfile(raw: Record<string, unknown>): AuthUser {
+  return {
+    id: String(raw.id ?? ''),
+    name: String(raw.name ?? ''),
+    email: String(raw.email ?? ''),
+    role: String(raw.role ?? 'user'),
+    createdAt: String(raw.createdAt ?? raw.created_at ?? ''),
+  };
+}
 
 export const AUTH_COMPANION_CSS = `
 .tf-auth-assist { display: grid; grid-template-columns: minmax(0, 1fr) minmax(13rem, 19rem); gap: clamp(1rem,4vw,2.5rem); align-items: start; max-width: 58rem; margin-inline: auto; width: 100%; }

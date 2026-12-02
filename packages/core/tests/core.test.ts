@@ -1,11 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import crypto from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AI_SYSTEM_INSTRUCTION,
   ActionExecutionLimitError,
+  AUTH_COMPANION_SENSITIVE_PROFILE_KEYS,
+  constantTimeEqualBytes,
+  constantTimeEqualHex,
   DEFAULT_ACTION_MAX_DEPTH,
   DEFAULT_ACTION_MAX_STEPS,
+  DEFAULT_LOCAL_AUTH_SESSION_TTL_MS,
+  hashPasswordPbkdf2,
+  resolveAuthCompanionErrorField,
+  sanitizeAuthUserProfile,
   TemplateRegistry,
   UnsafeExpressionError,
+  verifyPasswordPbkdf2,
   applyCommands,
   assertSafeObject,
   buildAiUserPrompt,
@@ -2333,5 +2342,183 @@ describe('packages/core — relevant-template retriever determinism, alias boost
     expect(tiny).toEqual([]);
     const zeroBudget = retrieveRelevantTemplates('widget', reg, { maxResults: 8, maxPromptChars: 0 });
     expect(zeroBudget).toEqual([]);
+  });
+});
+
+describe('packages/core — Auth companion PBKDF2 constant-time verify & session revocation (T34)', () => {
+  const assertSafeUserProfile = (profile: unknown) => {
+    expect(profile).toBeTruthy();
+    const record = profile as Record<string, unknown>;
+    expect(Object.keys(record).sort()).toEqual(['createdAt', 'email', 'id', 'name', 'role']);
+    for (const forbiddenKey of AUTH_COMPANION_SENSITIVE_PROFILE_KEYS) {
+      expect(record[forbiddenKey]).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(record, forbiddenKey)).toBe(false);
+    }
+  };
+
+  it('verifies PBKDF2 passwords using crypto.timingSafeEqual on equal-length buffers and rejects invalid/malformed hashes safely', async () => {
+    const spy = vi.spyOn(crypto, 'timingSafeEqual');
+    try {
+      const { saltHex, hashHex } = await hashPasswordPbkdf2('CorrectHorseBattery99!');
+      expect(saltHex).toMatch(/^[0-9a-f]{32}$/);
+      expect(hashHex).toMatch(/^[0-9a-f]{64}$/);
+
+      // Matching password invokes crypto.timingSafeEqual with equal-length 32-byte buffers
+      spy.mockClear();
+      expect(await verifyPasswordPbkdf2('CorrectHorseBattery99!', saltHex, hashHex)).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(1);
+      const [bufA, bufB] = spy.mock.calls[0];
+      expect(bufA.byteLength).toBe(32);
+      expect(bufB.byteLength).toBe(32);
+
+      // Invalid password invokes crypto.timingSafeEqual on equal-length 32-byte buffers and returns false
+      spy.mockClear();
+      expect(await verifyPasswordPbkdf2('WrongHorseBattery99!', saltHex, hashHex)).toBe(false);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][0].byteLength).toBe(32);
+      expect(spy.mock.calls[0][1].byteLength).toBe(32);
+
+      // Unequal length, empty, non-hex, or trailing garbage hashes return false without throwing RangeError
+      spy.mockClear();
+      expect(await verifyPasswordPbkdf2('CorrectHorseBattery99!', saltHex, hashHex.slice(0, 62))).toBe(false);
+      expect(await verifyPasswordPbkdf2('CorrectHorseBattery99!', saltHex, `${hashHex}zz`)).toBe(false);
+      expect(await verifyPasswordPbkdf2('CorrectHorseBattery99!', saltHex, '')).toBe(false);
+      expect(await verifyPasswordPbkdf2('CorrectHorseBattery99!', 'not-hex', hashHex)).toBe(false);
+      expect(spy).not.toHaveBeenCalled();
+
+      // Direct buffer/hex helper invariants
+      expect(await constantTimeEqualBytes(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2]))).toBe(false);
+      expect(await constantTimeEqualBytes(new Uint8Array([]), new Uint8Array([]))).toBe(false);
+      expect(await constantTimeEqualHex(hashHex, hashHex)).toBe(true);
+      expect(await constantTimeEqualHex(hashHex, `${hashHex.slice(0, 63)}${hashHex.endsWith('0') ? '1' : '0'}`)).toBe(false);
+      expect(await constantTimeEqualHex(`${hashHex}zz`, hashHex)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('enforces explicit session expiresAt, rejects expired sessions on load/verify, and revokes tokens on logout', async () => {
+    let nowMs = 1_700_000_000_000;
+    const ttlMs = 60_000;
+    const storage = new MemoryStorageAdapter();
+    const auth = new LocalAuthEngine({
+      namespace: 't34-sessions',
+      storage,
+      sessionTtlMs: ttlMs,
+      now: () => nowMs,
+    });
+
+    expect(DEFAULT_LOCAL_AUTH_SESSION_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
+
+    const reg = await auth.register({
+      name: 'Ada Lovelace',
+      email: 'ada@example.com',
+      password: 'StrongPassword#2026',
+    });
+    expect(reg.ok).toBe(true);
+    expect(typeof reg.token).toBe('string');
+    expect(reg.expiresAt).toBe(nowMs + ttlMs);
+    assertSafeUserProfile(reg.user);
+    assertSafeUserProfile(auth.getCurrentUser());
+    for (const u of auth.listUsers()) assertSafeUserProfile(u);
+
+    const activeToken = reg.token!;
+    const okCheck = await auth.verifySessionToken(`Bearer ${activeToken}`);
+    expect(okCheck.ok).toBe(true);
+    expect(okCheck.status).toBe(200);
+    expect(okCheck.expiresAt).toBe(nowMs + ttlMs);
+    assertSafeUserProfile(okCheck.user);
+
+    // Advance clock to exact expiresAt boundary -> session expires and returns 401
+    nowMs += ttlMs;
+    expect(auth.getCurrentUser()).toBeNull();
+    expect(auth.getCurrentSession()).toBeNull();
+    const expiredCheck = await auth.verifySessionToken(activeToken);
+    expect(expiredCheck.ok).toBe(false);
+    expect(expiredCheck.status).toBe(401);
+
+    // Reloading a persisted session whose expiresAt is in the past clears it on load
+    const loginRes = await auth.login('ada@example.com', 'StrongPassword#2026');
+    expect(loginRes.ok).toBe(true);
+    expect(loginRes.expiresAt).toBe(nowMs + ttlMs);
+    assertSafeUserProfile(loginRes.user);
+    const persistedRaw = storage.getItem('tf_auth_t34-sessions_session');
+    expect(persistedRaw).toBeTruthy();
+
+    nowMs += ttlMs + 500;
+    const reloadedExpired = new LocalAuthEngine({
+      namespace: 't34-sessions',
+      storage,
+      sessionTtlMs: ttlMs,
+      now: () => nowMs,
+    });
+    expect(reloadedExpired.getCurrentUser()).toBeNull();
+    expect((await reloadedExpired.verifySessionToken(loginRes.token!)).status).toBe(401);
+
+    // Invalid password fails login and does not establish a session
+    const badPw = await reloadedExpired.login('ada@example.com', 'NotThePassword!');
+    expect(badPw.ok).toBe(false);
+    expect(badPw.user).toBeUndefined();
+    expect(badPw.token).toBeUndefined();
+    expect(reloadedExpired.getCurrentUser()).toBeNull();
+
+    // Fresh login followed by logout revokes the session token and blocks replay
+    const freshLogin = await reloadedExpired.login('ada@example.com', 'StrongPassword#2026');
+    expect(freshLogin.ok).toBe(true);
+    const freshToken = freshLogin.token!;
+    const rawSessionBeforeLogout = storage.getItem('tf_auth_t34-sessions_session')!;
+    expect(rawSessionBeforeLogout).toBeTruthy();
+    expect((await reloadedExpired.verifySessionToken(freshToken)).status).toBe(200);
+
+    reloadedExpired.logout();
+    expect(reloadedExpired.getCurrentUser()).toBeNull();
+    const afterLogout = await reloadedExpired.verifySessionToken(freshToken);
+    expect(afterLogout.ok).toBe(false);
+    expect(afterLogout.status).toBe(401);
+
+    // Even if the revoked session payload is re-injected into storage, reload refuses it
+    storage.setItem('tf_auth_t34-sessions_session', rawSessionBeforeLogout);
+    const replayed = new LocalAuthEngine({
+      namespace: 't34-sessions',
+      storage,
+      sessionTtlMs: ttlMs,
+      now: () => nowMs,
+    });
+    expect(replayed.getCurrentUser()).toBeNull();
+    expect((await replayed.verifySessionToken(freshToken)).status).toBe(401);
+  });
+
+  it('sanitizes user profile payloads and maps session expiration/revocation errors in AuthCompanion helpers', () => {
+    const dirty = {
+      id: 'usr_1',
+      name: 'Grace Hopper',
+      email: 'grace@example.com',
+      role: 'admin',
+      createdAt: '2026-01-01',
+      salt: 'deadbeef',
+      hash: 'cafebabe',
+      saltHex: 'deadbeef',
+      hashHex: 'cafebabe',
+      password: 'plaintext-never-return',
+      token: 'secret-token',
+      tokenHash: 'secret-token-hash',
+      token_hash: 'secret-token-hash-2',
+      secret: 'top-secret',
+    };
+    const safe = sanitizeAuthUserProfile(dirty);
+    assertSafeUserProfile(safe);
+    expect(safe).toEqual({
+      id: 'usr_1',
+      name: 'Grace Hopper',
+      email: 'grace@example.com',
+      role: 'admin',
+      createdAt: '2026-01-01',
+    });
+
+    expect(resolveAuthCompanionErrorField('Session expired.')).toBe('form');
+    expect(resolveAuthCompanionErrorField('Session revoked.')).toBe('form');
+    expect(resolveAuthCompanionErrorField('Not signed in.')).toBe('form');
+    expect(resolveAuthCompanionErrorField('Invalid email or password.')).toBe('password');
+    expect(resolveAuthCompanionErrorField('Enter a valid email address.')).toBe('email');
   });
 });
