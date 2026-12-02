@@ -53,10 +53,10 @@ export class LocalHostingManager {
       throw new Error('Build output dist/ not found. Build the web app first.');
     }
 
-    await this.stop(options.projectId);
-
     if (options.allowLan) throw new Error('Local hosting is available on loopback only.');
     if (fs.lstatSync(options.distDir).isSymbolicLink()) throw new Error('Path traversal through a symlink blocked.');
+    await this.stop(options.projectId);
+
     const bindHost = '127.0.0.1';
     const rootDir = fs.realpathSync(options.distDir);
     const server = http.createServer((req, res) => {

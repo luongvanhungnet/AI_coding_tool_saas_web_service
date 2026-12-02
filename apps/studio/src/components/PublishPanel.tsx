@@ -77,7 +77,6 @@ export const PublishPanel: React.FC = () => {
 
   // Local hosting state
   const [hostPort, setHostPort] = useState(project.webPublishConfig.defaultPort || 4178);
-  const [allowLan, setAllowLan] = useState(false);
   const [hostedSite, setHostedSite] = useState<any>(null);
 
   // Local-only signing credentials (NEVER persisted to project schema or sent to AI)
@@ -161,7 +160,6 @@ export const PublishPanel: React.FC = () => {
         body: JSON.stringify({
           projectId,
           port: hostPort,
-          allowLan,
         }),
       });
       const hostData = await hostResp.json();
@@ -393,17 +391,9 @@ export const PublishPanel: React.FC = () => {
                     className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-white"
                   />
                 </label>
-                <label className="flex items-center gap-1.5 pt-4 text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={allowLan}
-                    onChange={(e) => setAllowLan(e.target.checked)}
-                  />
-                  Allow LAN
-                </label>
               </div>
               <p className="text-[11px] text-slate-500">
-                Loopback-only by default. Public internet exposure requires router forwarding (blocked on CGNAT), HTTPS proxy, and uptime.
+                The build agent serves this site on this device at 127.0.0.1.
               </p>
               {hostedSite && (
                 <div className="p-2 rounded bg-emerald-950/50 border border-emerald-700 text-[11px] text-emerald-200">
