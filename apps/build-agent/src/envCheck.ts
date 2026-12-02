@@ -1,7 +1,14 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+export interface EnvironmentRemediation {
+  code: 'ERR_JDK_UNSUPPORTED' | 'ERR_ANDROID_SDK_MISSING';
+  severity: 'error';
+  message: string;
+  fixCommand: string;
+}
 
 export interface EnvironmentReport {
   platform: string;
@@ -28,6 +35,7 @@ export interface EnvironmentReport {
   readyForWebBuild: boolean;
   readyForAndroidBuild: boolean;
   instructions: string[];
+  remediations: EnvironmentRemediation[];
 }
 
 export interface DetectEnvironmentOptions {
@@ -41,17 +49,13 @@ export interface DetectEnvironmentOptions {
 }
 
 function safeExec(cmd: string, args: string[]): { ok: boolean; output: string } {
-  try {
-    const out = execFileSync(cmd, args, {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 5000,
-    });
-    return { ok: true, output: out.trim() };
-  } catch (err: any) {
-    const combined = `${err?.stdout || ''}\n${err?.stderr || ''}`.trim();
-    return { ok: false, output: combined };
-  }
+  const result = spawnSync(cmd, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 5000,
+  });
+  const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+  return { ok: result.status === 0, output };
 }
 
 export function parseJavaMajorVersion(text: string): number | null {
@@ -168,6 +172,7 @@ export function detectEnvironment(
   const pathImpl = platform === 'win32' ? path.win32 : path.posix;
 
   const instructions: string[] = [];
+  const remediations: EnvironmentRemediation[] = [];
   const nodeVersion = process.version;
 
   const npmVersion = detectNpmVersion({ platform, execPath, existsSync, exec });
@@ -180,7 +185,7 @@ export function detectEnvironment(
   const javaOutput = javaRes.output;
   const javaMajor = parseJavaMajorVersion(javaOutput);
   const javaInstalled = javaMajor !== null;
-  const gradleCompatible = javaMajor !== null && javaMajor >= 17 && javaMajor <= 21;
+  const gradleCompatible = javaMajor === 17 || javaMajor === 21;
 
   let javaNote = 'Not detected';
   if (!javaInstalled) {
@@ -191,6 +196,13 @@ export function detectEnvironment(
     instructions.push(`Install JDK 17 or JDK 21 and point JAVA_HOME to it for Android builds (current: JDK ${javaMajor}).`);
   } else {
     javaNote = `JDK ${javaMajor} detected (compatible with Android Gradle).`;
+  }
+
+  if (!gradleCompatible) {
+    const fixCommand = platform === 'win32'
+      ? 'winget install --id EclipseAdoptium.Temurin.17.JDK -e'
+      : platform === 'darwin' ? 'brew install openjdk@17' : 'sudo apt install openjdk-17-jdk';
+    remediations.push({ code: 'ERR_JDK_UNSUPPORTED', severity: 'error', message: javaNote, fixCommand });
   }
 
   // Android SDK detection
@@ -220,12 +232,17 @@ export function detectEnvironment(
     if (existsSync(sdkAdb)) adbPath = sdkAdb;
   }
 
-  if (!sdkPath) {
-    instructions.push(
-      'Install Android Studio or Android SDK Command-line Tools and set ANDROID_HOME.',
-    );
-  } else if (platforms.length === 0 || buildTools.length === 0) {
-    instructions.push('Open Android SDK Manager and install at least one Android Platform (API 34+) and Build-Tools.');
+  if (!sdkPath || platforms.length === 0 || buildTools.length === 0) {
+    const message = !sdkPath
+      ? 'Install Android Studio or Android SDK Command-line Tools and set ANDROID_HOME.'
+      : 'Open Android SDK Manager and install at least one Android Platform (API 34+) and Build-Tools.';
+    instructions.push(message);
+    remediations.push({
+      code: 'ERR_ANDROID_SDK_MISSING',
+      severity: 'error',
+      message,
+      fixCommand: 'sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"',
+    });
   }
 
   let freeMb: number | null = null;
@@ -269,5 +286,6 @@ export function detectEnvironment(
     readyForWebBuild,
     readyForAndroidBuild,
     instructions,
+    remediations,
   };
 }

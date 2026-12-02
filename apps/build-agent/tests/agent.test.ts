@@ -322,6 +322,25 @@ describe('apps/build-agent — pairing auth, sandboxing, env detection, build qu
     expect(calls).toEqual([{ cmd: 'npm', args: ['--version'] }]);
   });
 
+  it('reports Android remediations without blocking web builds', () => {
+    const probe = (major: number, sdkAvailable: boolean) => detectEnvironment(tmpRoot, {
+      platform: 'linux',
+      env: sdkAvailable ? { ANDROID_HOME: '/test-sdk' } : {},
+      existsSync: file => sdkAvailable && file.startsWith('/test-sdk'),
+      readdirSync: directory => directory.endsWith('/platforms') ? ['android-34'] : ['34.0.0'],
+      exec: command => ({ ok: true, output: command === 'java' ? `openjdk version "${major}.0.1"` : '10.9.0' }),
+    });
+    const unsupported = probe(25, false);
+    expect(unsupported.readyForWebBuild).toBe(true);
+    expect(unsupported.readyForAndroidBuild).toBe(false);
+    expect(unsupported.remediations).toEqual([
+      expect.objectContaining({ code: 'ERR_JDK_UNSUPPORTED', severity: 'error', message: expect.stringContaining('25'), fixCommand: expect.any(String) }),
+      expect.objectContaining({ code: 'ERR_ANDROID_SDK_MISSING', severity: 'error', fixCommand: expect.any(String) }),
+    ]);
+    expect(probe(17, true)).toMatchObject({ readyForAndroidBuild: true, remediations: [] });
+    expect(probe(19, true).readyForAndroidBuild).toBe(false);
+  });
+
   it('discovers macOS (~/Library/Android/sdk) and Linux (/opt/android-sdk, /usr/lib/android-sdk) Android SDK paths', () => {
     // Candidate list verification per OS
     const macCandidates = getCandidateAndroidSdkPaths({
@@ -608,6 +627,7 @@ describe('apps/build-agent — pairing auth, sandboxing, env detection, build qu
       readyForWebBuild: true,
       readyForAndroidBuild: true,
       instructions: [],
+      remediations: [],
     };
 
     // 1. ERR_JDK_UNSUPPORTED when JDK version is incompatible (e.g. JDK 23)
