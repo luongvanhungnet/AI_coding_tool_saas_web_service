@@ -1,0 +1,360 @@
+TEMPLATEFORGE STUDIO
+BUSINESS REQUIREMENTS DOCUMENT
+
+Version 0.1 | Draft for stakeholder review | 2026-12-02
+Product baseline: current repository and documented behavior
+Approval status: pending stakeholder review
+
+1. EXECUTIVE SUMMARY
+
+TemplateForge Studio is a local-first builder for ecommerce websites and
+data-driven business apps. A creator can start with a complete project,
+assemble reusable templates, or describe a desired change to DeepSeek.
+Studio turns supported commands into a structured project that the creator
+can inspect, edit, preview, save in the browser, and export as source code.
+For supported ecommerce configurations, Studio can also generate a
+standalone storefront with a Fastify API and SQLite database.
+
+The business problem is the handoff from an idea to a working application.
+A merchant needs to see a credible storefront before investing in custom
+development. A developer or agency needs editable source and a deployment
+path after prototyping. A merchant operating an exported store also needs
+accurate checkout totals, durable order records, and a way to administer
+orders and recover data.
+
+This document defines requirements for those journeys. Requirement statements
+describe expected behavior and acceptance checks. They are separate from a
+claim that a given configuration has passed release acceptance. Priorities,
+pilot measures, and proposed ownership are working assumptions for review.
+
+2. BUSINESS OBJECTIVES AND SUCCESS MEASURES
+
+B01. Shorten the path from a template or written brief to a usable preview.
+     Measure elapsed time from opening Studio to the first successful preview
+     and record the first step that blocks users who abandon the task.
+
+B02. Allow creators to keep working when AI access is unavailable.
+     Measure completion of the starter, manual edit, preview, and export
+     journey without a DeepSeek key.
+
+B03. Give developers a practical handoff from Studio to an independent app.
+     Measure the proportion of sampled exports that install, build, and run
+     from their own directories on the documented runtime.
+
+B04. Support a small merchant's end-to-end ecommerce workflow.
+     Measure successful test orders and reconcile totals, inventory movements,
+     account order history, and merchant records for each sampled order.
+
+B05. Reduce operational risk for merchants who self-host.
+     Measure successful backup and restore drills and check that restoring a
+     representative database preserves products, accounts, and orders.
+
+For a pilot, record completion rates with the sample size, runtime, browser,
+starter, and export type. Product ownership should approve pilot targets
+after a baseline has been collected. No revenue target, adoption target,
+availability SLA, recovery time, or recovery point has been approved in the
+repository evidence.
+
+3. STAKEHOLDERS AND RESPONSIBILITIES
+
+- Business owner or merchant. Defines catalog, branding, checkout policy,
+  and the commercial behavior to accept before publishing.
+- Creator or agency operator. Configures templates, reviews AI-generated
+  changes, and hands off a preview or source export.
+- Developer or deployer. Installs and runs exported code, configures the
+  hosting environment, and operates database backups and restores.
+- Store administrator. Manages products and orders and handles support
+  requests when the corresponding module is enabled.
+- Shopper. Browses products, checks out, and accesses their own account
+  and order history where these features are configured.
+- Product owner and QA. Proposed owners for scope approval, release
+  evidence, and acceptance sign-off. Named owners remain to be assigned.
+
+4. PRODUCT SCOPE
+
+4.1 Authoring in Studio
+
+The scope covers starter selection, visual editing, structured commands,
+project data, preview, browser storage, project import and export, and
+DeepSeek-assisted authoring. The architecture documents 100 templates across
+10 categories, including complete project starters. Actual choices come from
+the installed template registry. Ecommerce looks include cinematic,
+editorial, and minimal. Bundled demo packs cover outdoor gear, books, and
+workspace accessories. PostgreSQL can supply the optional demo catalog.
+
+4.2 Generated applications
+
+A source ZIP provides a standalone frontend. A full-stack ecommerce ZIP
+adds an API and persistent store data. A project schema JSON and a
+human-readable command script support handoff and re-editing. Preview and
+frontend-only exports can exercise supported browser-based commerce flows.
+Operational order and stock acceptance takes place on the full-stack server.
+
+The separate build agent supports local web builds and hosting, plus Android
+APK and AAB packaging when the required tools are installed. Public hosting
+for an export is a deployment decision owned by its operator.
+
+4.3 Scope boundaries and open product decisions
+
+The baseline is local-first Studio with independently deployable exports.
+Hosted multi-tenant Studio, subscriptions, billing, shared team workspaces,
+real-time collaboration, and a managed cloud hosting SLA require separate
+business decisions. The repository name alone establishes no commitment to
+those offerings. The legacy 2D Game Studio has its own entry point and falls
+outside this BRD. Ecommerce modules apply according to the selected export
+and configuration. Live payment onboarding and country-specific operating
+requirements require merchant approval before a commercial launch.
+
+5. FUNCTIONAL BUSINESS REQUIREMENTS
+
+Priority definitions: Core requirements support the baseline workflow.
+Conditional requirements apply when the corresponding feature or integration
+is enabled. Acceptance examples describe observable behavior.
+
+FR-01. Start and structure a project [Core, B01]
+The creator shall be able to open a complete starter or build a project with
+registered templates. The authoring workflow shall expose the selected
+project's pages, components, properties, and configured data. Templates and
+commands shall resolve against the supported registry.
+Acceptance: Load the ecommerce example, validate and apply its commands,
+and confirm that the preview shows the Atelier North storefront with seed
+products. Open a business-app starter and confirm its configured view loads.
+
+FR-02. Edit and preview manually [Core, B01, B02]
+The creator shall be able to add supported components, edit properties,
+undo and redo changes, and preview the current project without AI access.
+Manual changes and supported command changes shall update the same project.
+Acceptance: Rename a visible label, undo it, redo it, and confirm the final
+value is visible in Preview. Repeat a representative editing action using
+a mobile-sized viewport and verify the available tap controls work.
+
+FR-03. Validate and apply commands [Core, B02, B03]
+The creator shall be able to load supported command text, validate it against
+the project schema and template rules, and apply valid changes. Validation
+feedback shall describe errors sufficiently for the creator to correct the
+script. Applying an invalid script shall preserve the previously accepted
+project state.
+Acceptance: Apply a valid property change. Submit a script referencing an
+unknown template and confirm the editor shows an error and preserves the
+last accepted configuration.
+
+FR-04. Save, reopen, and transfer projects [Core, B02, B03]
+Studio shall persist local projects using browser storage and allow project
+schema export and import. It shall validate imported schema and migrate
+supported earlier versions. The creator can use schema files for portability
+across supported browser profiles or machines. Browser storage is tied to
+the Studio origin and browser profile.
+Acceptance: Save a change and reload at the same URL. Export the schema,
+import it into a separate profile, and compare configuration and preview.
+Validate a supported older sample against its expected migrated state.
+
+FR-05. Manage project data [Core, B01, B02]
+The creator shall be able to inspect and edit supported project collections
+and seed records, including an ecommerce catalog. Project preview shall use
+the appropriate project data. Interactions in one project's preview shall
+preserve data isolation from other projects.
+Acceptance: Change a sample product title and confirm the preview shows it.
+Add an item to a preview cart, open a different project, and validate
+isolation of its catalog and cart.
+
+FR-06. Author with DeepSeek [Conditional, B01]
+With configured DeepSeek access, Studio shall accept a brief and expose the
+plan, database, backend, and frontend stages. The plan guides the subsequent
+stages. Each implementation stage validates generated commands before
+applying them. The database stage can update sample records in existing
+collections while preserving the schema. If validation fails, the workflow
+shall stop and retain prior successful stages. Users shall be able to
+inspect completed stage output.
+Acceptance: Enter a brief to convert the sample store into a bookstore.
+Review stage output and preview the result. In a controlled run, return an
+invalid later-stage script and check the reported failure and retained changes.
+
+FR-07. Audit and repair a draft [Conditional, B01, B03]
+The creator shall be able to submit a project goal or specification of up to
+32,000 characters and select standalone web preview or web preview with
+cash-on-delivery checkout. The audit shall report checks and outstanding
+failures. DeepSeek can propose repairs on a separate draft, with up to three
+attempts. The creator makes the decision to apply a tested draft. An edit
+during the audit requires a fresh audit before applying that draft.
+Acceptance: Audit a configured storefront using expected opening-page text.
+Confirm the report includes observed results. Verify explicit acceptance
+applies an eligible draft and a stale draft requires a fresh audit.
+
+FR-08. Generate independent artifacts [Core, B03]
+Studio shall provide a source ZIP, a schema JSON, and a human-readable
+command export, plus full-stack ZIP for supported ecommerce projects.
+Source artifacts shall include the files needed to build and run with their
+documented prerequisites. Private Studio settings shall stay out of the
+artifacts. The generated full-stack application owns its runtime state.
+Acceptance: Build a source ZIP from a clean directory and run the full-stack
+ZIP against a fresh SQLite database with the Studio services stopped.
+Verify that project exports contain no configured provider API key.
+
+FR-09. Browse and order [Core for full-stack ecommerce, B04]
+A shopper shall be able to browse configured products, manage cart
+quantities, and place a cash-on-delivery order where available. The server
+shall determine payable totals and validate product availability before
+confirming orders. A confirmation shall identify the accepted order.
+Acceptance: Order an in-stock product from the full-stack sample and compare
+the displayed total with the order record. Attempt an order with an
+unavailable quantity and confirm the application rejects it without creating
+a successful order or deducting inventory.
+
+FR-10. Manage customer accounts and store orders [Core for full-stack
+ecommerce, B04]
+Customers shall be able to sign up, sign in, sign out, and view their own
+order history where accounts are enabled. Merchant administration shall
+require authorized credentials. Authorized operators shall be able to view
+and manage supported catalog and order data. Historical order records
+shall retain their order-time details.
+Acceptance: Create two customer accounts and place an order with one.
+Confirm the other account cannot see the order. Confirm a merchant can view
+it and changing the product price leaves the stored order total intact.
+
+FR-11. Apply configured sales and payment rules [Conditional, B04]
+Where coupons, sales rules, or online payments are enabled, the store shall
+apply configured eligibility, limits, and checkout rules on the server.
+VNPay sandbox verification shall distinguish pending, accepted, and failed
+payment outcomes, and duplicate provider notifications shall preserve order
+and inventory consistency. The merchant shall configure any live provider
+credentials and validate the deployment before accepting real payments.
+Acceptance: Exercise an eligible coupon, an expired or exhausted coupon,
+and a minimum-subtotal rejection. In sandbox, confirm a duplicate payment
+notification leaves the same final order state and inventory balance.
+
+FR-12. Provide configured customer information and support [Conditional, B04]
+A store with support and policy features enabled shall expose configured
+policy content and supported customer service entry points. Ticket-enabled
+stores shall let authorized users access the appropriate tickets and operator
+responses. Customer-facing ticket views shall exclude private operator notes.
+Acceptance: Open a published policy, submit a support ticket as an eligible
+customer, reply as an administrator, and verify reply visibility and
+customer-to-customer isolation.
+
+FR-13. Build and host locally [Conditional, B03]
+A creator using the local build agent shall be able to pair Studio with the
+agent and check environment readiness. The agent shall build and host
+supported web output locally. For Android packaging, it shall detect the
+required SDK and JDK and report missing prerequisites.
+Acceptance: Pair with a valid token and launch a local web build. On an
+Android-ready workstation, build the requested package type. On a workstation
+missing a prerequisite, confirm the user receives an actionable status.
+
+FR-14. Operate and recover a self-hosted store [Core for full-stack
+ecommerce, B05]
+The generated API shall expose a readiness endpoint, maintain durable SQLite
+data across restarts, and include supported migration and backup or restore
+operations. Backup verification shall detect a damaged archive or checksum
+mismatch before replacement.
+Acceptance: Create a product and test order, restart, and confirm both remain.
+Run migrations twice on test data, then restore a verified backup into an
+isolated deployment and reconcile stored records. Exercise a mismatched
+checksum and confirm the protected data remains intact.
+
+6. BUSINESS RULES
+
+- Project schema is the authoritative definition for authoring and
+  generation. Exported application data is managed by its own runtime.
+- A browser-based preview is suitable for testing workflows with sample
+  data. Production order, stock, and payment decisions belong to the
+  deployed full-stack application.
+- Monetary calculations use integer minor units and the applicable currency
+  and rounding rules. Finalized order records capture order-time values.
+- Inventory and configured sale quotas move consistently when orders are
+  accepted or when an eligible failure or cancellation releases stock.
+  Duplicate notifications shall have no additional business effect.
+- Customers can access only the account and order data they are authorized
+  to see. Operator functions require the appropriate role.
+- Store administrators configure credentials for the first full-stack launch.
+  The documented minimum administrator password length is 12 characters.
+- Browser-local project backups and full-stack database backups serve
+  different recovery needs. Exporting the project schema preserves the
+  authoring definition. A database backup preserves store transactions.
+
+7. NON-FUNCTIONAL BUSINESS REQUIREMENTS
+
+NFR-01. Usability and accessibility. Representative authoring workflows
+shall work with keyboard navigation and mobile tap controls. Interactive
+controls shall have usable labels and visible focus. Motion-heavy preview
+styles shall respect reduced-motion preferences. QA shall test these flows
+using keyboard and representative desktop and mobile viewports.
+
+NFR-02. Privacy and access control. Studio shall protect stored provider
+credentials and keep secrets out of generated artifacts and routine logs.
+The generated store shall protect customer and merchant sessions and
+enforce account ownership on server routes. AI workflows transmit relevant
+project or audit context to DeepSeek. Pilot participants shall have enough
+information to decide what data to submit. Production data handling,
+retention, and regional obligations require owner decisions.
+
+NFR-03. Reliability and recovery. Failed validation shall provide corrective
+feedback. Local persistence, migration, checkout, and backup workflows shall
+preserve a consistent state across failure or retry within supported paths.
+Recovery targets and backup frequency shall be agreed for each deployment.
+
+NFR-04. Build performance. The existing verification gate requires each
+Studio JavaScript chunk to be below 500 kB. Runtime load or checkout latency
+targets require a baseline on a defined device, connection, and dataset.
+
+NFR-05. Portability and dependency transparency. Repository setup and
+full-stack operation use the documented Node.js 24 baseline. Android builds
+depend on the Android SDK and JDK 17 or 21. Deployment guidance shall
+identify runtime, database, environment settings, and startup procedure.
+
+NFR-06. Operability. Exported full-stack stores shall provide a readiness
+check and structured diagnostic logs with sensitive values redacted.
+Operational acceptance shall include a restart and a recovery drill with
+sample records in the intended hosting environment.
+
+8. DEPENDENCIES, RISKS, AND OPEN DECISIONS
+
+- Browser storage can be cleared, exhausted, or separated by origin.
+  Acceptance shall demonstrate export and import as a project recovery path.
+- DeepSeek access depends on provider connectivity, credentials, and quota.
+  Manual authoring and validation remain available when AI is unavailable.
+- Full-stack hosting quality depends on persistent disk, backups, operator
+  access, and hosting configuration. The merchant and deployer shall agree
+  recovery ownership before launch.
+- Payment sandbox acceptance establishes behavior for the tested cases.
+  Live payment, commercial policies, tax, shipping, refunds, and geographic
+  coverage require approval for each launch market.
+- Product ownership shall decide whether a managed SaaS offering, shared
+  workspaces, subscription billing, or public hosting belongs in a future
+  release. These choices would change security, support, and cost needs.
+
+9. RELEASE ACCEPTANCE AND SIGN-OFF
+
+1. QA records the release commit, Node version, browser, operating system,
+   starter, export type, and enabled integrations used during verification.
+2. Run "npm run verify:agent" from the repository root for type checks, build
+   and bundle budget, Vitest, export and SQLite readiness checks, and
+   Playwright. Record any skipped checks and the affected requirements.
+3. Demonstrate the no-key workflow from starter to manual edit, preview,
+   persistence, and standalone export. Record results for FR-01 through
+   FR-05 and FR-08.
+4. Demonstrate full-stack checkout, order visibility, restart persistence,
+   and backup recovery. Reconcile product, order, and inventory data for
+   FR-09, FR-10, and FR-14.
+5. For enabled integrations, record scenario-specific evidence for DeepSeek,
+   project audit, sales and payments, support, and the build agent.
+6. Product owner reviews scope and open decisions. QA reviews the evidence.
+   The merchant and deployer review commercial and operational readiness
+   for the intended deployment. Record approval or exceptions and the
+   accountable owner for each exception.
+
+Required sign-off roles for review: Product owner, QA lead, and deployment
+owner. A merchant representative signs off when accepting a live store.
+Names, dates, and decisions remain pending.
+
+10. REPOSITORY REFERENCES
+
+README.md               Setup, authoring, export, and verification workflows
+ARCHITECTURE.md         Workspace responsibilities and data flow
+COMMAND_REFERENCE.md    Supported command language and examples
+TEMPLATE_CATALOG.md     Registered templates and starters
+DATABASE_SCHEMA.md      Project and store data structures
+DEPLOYMENT.md           Export operation, configuration, and self-hosting
+SECURITY.md             Security controls and boundaries
+KNOWN_ISSUES.md         Runtime and Android environment constraints
+TEST_REPORT.md          Historical test evidence
+scripts/verify-all.mjs  Automated verification scope and bundle budget
