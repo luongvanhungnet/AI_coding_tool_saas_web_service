@@ -103,7 +103,24 @@ interface StudioState {
   applyCommandScript: (script: string) => { ok: boolean; errors: string[] };
   commitProjectUpdate: (mutator: (draft: Project) => void) => void;
 
+  addComponent: (
+    templateId: string,
+    options?: {
+      pageId?: string;
+      parentId?: string | null;
+      componentId?: string;
+      index?: number;
+      props?: Record<string, unknown>;
+    },
+  ) => { ok: boolean; componentId?: string; errors: string[] };
+  updateComponentProps: (
+    componentId: string,
+    props: Record<string, unknown>,
+  ) => { ok: boolean; errors: string[] };
+  removeComponent: (componentId: string) => { ok: boolean; errors: string[] };
+
   selectPage: (pageId: string) => void;
+  setActivePage: (pageId: string) => void;
   selectComponent: (componentId: string | null) => void;
   setEditorMode: (mode: EditorMode) => void;
   setViewport: (vp: ViewportSize) => void;
@@ -122,6 +139,18 @@ function scheduleAutosave(getState: () => StudioState) {
   autosaveTimer = window.setTimeout(() => {
     void getState().saveNow();
   }, 450);
+}
+
+function reconcileSelection(
+  project: Project,
+  desiredPageId: string,
+  desiredComponentId: string | null,
+): { selectedPageId: string; selectedComponentId: string | null } {
+  const activePage = project.pages.find((p) => p.id === desiredPageId) ?? project.pages[0];
+  const selectedPageId = activePage?.id || 'page_1';
+  const selectedComponentId =
+    desiredComponentId && activePage?.components[desiredComponentId] ? desiredComponentId : null;
+  return { selectedPageId, selectedComponentId };
 }
 
 const initialProject = createProjectFromCompleteTemplate('project.expense_manager');
@@ -520,9 +549,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   exportFullStackZip: () => generatorGenerateFullStackZip(sanitizeProjectForExport(get().history.present)),
 
   undo: () => {
+    let changed = false;
     set((state) => {
       const nextHist = undoHistory(state.history);
       if (nextHist === state.history) return state;
+      changed = true;
       const activePageValid = nextHist.present.pages.some((p) => p.id === state.selectedPageId);
       return {
         history: nextHist,
@@ -531,13 +562,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         dirty: true,
       };
     });
-    scheduleAutosave(get);
+    if (changed) scheduleAutosave(get);
   },
 
   redo: () => {
+    let changed = false;
     set((state) => {
       const nextHist = redoHistory(state.history);
       if (nextHist === state.history) return state;
+      changed = true;
       const activePageValid = nextHist.present.pages.some((p) => p.id === state.selectedPageId);
       return {
         history: nextHist,
@@ -546,10 +579,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         dirty: true,
       };
     });
-    scheduleAutosave(get);
+    if (changed) scheduleAutosave(get);
   },
 
   dispatchCommands: (commands) => {
+    if (commands.length === 0) return { ok: true, errors: [] };
     const current = get().history.present;
     const res = applyCommands(current, commands, defaultRegistry as any);
     if (!res.ok) {
@@ -560,34 +594,86 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
     const nextProject = res.project;
     const activePageExists = nextProject.pages.some((p) => p.id === get().selectedPageId);
+    const resolvedPageId = activePageExists
+      ? get().selectedPageId
+      : nextProject.pages[0]?.id || 'page_1';
     let nextSelectedComp = get().selectedComponentId;
     const addedCmd = [...res.appliedCommands].reverse().find((c) => c.operation === 'ADD_TEMPLATE');
     if (addedCmd && addedCmd.operation === 'ADD_TEMPLATE') {
-      // Find newly added component id if present
+      // Find newly added component id if present on the active page
       const page = nextProject.pages.find(
         (p) => p.id === addedCmd.page || p.name.toLowerCase() === addedCmd.page.toLowerCase(),
       );
-      if (page) {
+      if (page && page.id === resolvedPageId) {
         if (addedCmd.componentId && page.components[addedCmd.componentId]) {
           nextSelectedComp = addedCmd.componentId;
         } else {
           const oldPage = current.pages.find((p) => p.id === page.id);
           const oldKeys = new Set(Object.keys(oldPage?.components || {}));
-          const createdId = Object.keys(page.components).find((k) => !oldKeys.has(k));
+          const createdIds = Object.keys(page.components).filter((k) => !oldKeys.has(k));
+          const createdId = createdIds[createdIds.length - 1];
           if (createdId) nextSelectedComp = createdId;
         }
       }
     }
 
+    const selection = reconcileSelection(nextProject, resolvedPageId, nextSelectedComp);
+
     set((state) => ({
       history: pushHistory(state.history, nextProject),
-      selectedPageId: activePageExists ? state.selectedPageId : nextProject.pages[0]?.id || 'page_1',
-      selectedComponentId: nextSelectedComp,
+      selectedPageId: selection.selectedPageId,
+      selectedComponentId: selection.selectedComponentId,
       dirty: true,
     }));
     scheduleAutosave(get);
     return { ok: true, errors: [] };
   },
+
+  addComponent: (templateId, options) => {
+    const beforeProject = get().history.present;
+    const targetPageRef = options?.pageId ?? get().selectedPageId;
+    const beforePage = beforeProject.pages.find(
+      (p) => p.id === targetPageRef || p.name.toLowerCase() === targetPageRef.toLowerCase(),
+    );
+    const beforeIds = new Set(Object.keys(beforePage?.components || {}));
+
+    const res = get().dispatchCommands([
+      {
+        operation: 'ADD_TEMPLATE',
+        templateId,
+        page: targetPageRef,
+        parentId: options?.parentId,
+        componentId: options?.componentId,
+        index: options?.index,
+        props: options?.props,
+      },
+    ]);
+    if (!res.ok) return { ok: false, errors: res.errors };
+
+    const afterPage = get().history.present.pages.find(
+      (p) => p.id === targetPageRef || p.name.toLowerCase() === targetPageRef.toLowerCase(),
+    );
+    const createdId =
+      (options?.componentId && afterPage?.components[options.componentId]
+        ? options.componentId
+        : undefined) ?? Object.keys(afterPage?.components || {}).find((id) => !beforeIds.has(id));
+    return { ok: true, componentId: createdId, errors: [] };
+  },
+
+  updateComponentProps: (componentId, props) => {
+    const entries = Object.entries(props);
+    if (entries.length === 0) return { ok: true, errors: [] };
+    const commands: Command[] = entries.map(([property, value]) => ({
+      operation: 'UPDATE_PROPERTY',
+      componentId,
+      property,
+      value,
+    }));
+    return get().dispatchCommands(commands);
+  },
+
+  removeComponent: (componentId) =>
+    get().dispatchCommands([{ operation: 'REMOVE_TEMPLATE', componentId }]),
 
   runProjectAudit: async (input) => {
     if (get().auditSession?.status === 'running') return;
@@ -675,14 +761,28 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const draft = deepClone(get().history.present);
     mutator(draft);
     draft.updatedAt = new Date().toISOString();
-    set((state) => ({
-      history: pushHistory(state.history, draft),
-      dirty: true,
-    }));
-    scheduleAutosave(get);
+    let changed = false;
+    set((state) => {
+      const nextHistory = pushHistory(state.history, draft);
+      if (nextHistory === state.history) return state;
+      changed = true;
+      const selection = reconcileSelection(draft, state.selectedPageId, state.selectedComponentId);
+      return {
+        history: nextHistory,
+        selectedPageId: selection.selectedPageId,
+        selectedComponentId: selection.selectedComponentId,
+        dirty: true,
+      };
+    });
+    if (changed) scheduleAutosave(get);
   },
 
-  selectPage: (pageId) => set({ selectedPageId: pageId, selectedComponentId: null }),
+  selectPage: (pageId) => {
+    const exists = get().history.present.pages.some((p) => p.id === pageId);
+    if (!exists) return;
+    set({ selectedPageId: pageId, selectedComponentId: null });
+  },
+  setActivePage: (pageId) => get().selectPage(pageId),
   selectComponent: (componentId) => set({ selectedComponentId: componentId }),
   setEditorMode: (editorMode) => set({ editorMode }),
   setViewport: (viewport) => set({ viewport }),
