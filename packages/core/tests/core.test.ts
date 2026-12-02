@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   AI_SYSTEM_INSTRUCTION,
+  ActionExecutionLimitError,
+  DEFAULT_ACTION_MAX_DEPTH,
+  DEFAULT_ACTION_MAX_STEPS,
   TemplateRegistry,
+  UnsafeExpressionError,
   applyCommands,
   buildAiUserPrompt,
   commandsToText,
@@ -12,6 +16,7 @@ import {
   evaluateCondition,
   executeActionSteps,
   formatCommandMarkdown,
+  interpolateTemplate,
   isSafeRelativePath,
   isSafeUrl,
   lintCommandScript,
@@ -916,5 +921,379 @@ describe('DSL deterministic round-trip (e-commerce examples)', () => {
     }
     reordered.pages[0].components.ec_hero.props = reversedProps;
     expect(projectToCommandText(reordered)).toBe(projectToCommandText(p1));
+  });
+});
+
+describe('packages/core — action engine recursion guard, safe eval & trace log', () => {
+  function makeMockRuntime(
+    overrides: Partial<RuntimeActionDispatcher> = {},
+    vars: Record<string, unknown> = {},
+  ): RuntimeActionDispatcher {
+    return {
+      navigate: () => {},
+      openModal: () => {},
+      closeModal: () => {},
+      createRecord: () => ({ ok: true, record: { id: '1' } }),
+      updateRecord: () => ({ ok: true }),
+      deleteRecord: () => true,
+      getRecords: () => [],
+      aggregate: () => 42,
+      groupAggregate: () => [],
+      showNotification: () => {},
+      getVariable: (k) => vars[k],
+      setVariable: (k, v) => { vars[k] = v; },
+      exportCsv: () => 'id,name\n1,Test',
+      importCsv: () => ({ imported: 0, errors: [] }),
+      exportBackup: () => '',
+      restoreBackup: () => ({ ok: true }),
+      getSearchQuery: () => '',
+      setSearchQuery: () => {},
+      getFilter: () => null,
+      setFilter: () => {},
+      getSort: () => null,
+      setSort: () => {},
+      getPageIndex: () => 1,
+      setPageIndex: () => {},
+      getFormState: () => ({ title: 'Taxi', amount: 12 }),
+      setFormField: () => {},
+      resetForm: () => {},
+      triggerEvent: () => {},
+      executeActionStep: () => {},
+      isModalOpen: () => false,
+      currentUser: null,
+      login: async () => ({ ok: false }),
+      register: async () => ({ ok: false }),
+      logout: () => {},
+      ensureDemoUser: async () => {},
+      listAuthUsers: () => [],
+      cart: [],
+      wishlist: [],
+      appliedCoupon: null,
+      selectedProductId: null,
+      selectProduct: () => {},
+      addToCart: () => ({ ok: true }),
+      updateCartQuantity: () => {},
+      removeFromCart: () => {},
+      clearCart: () => {},
+      toggleWishlist: () => true,
+      applyCoupon: () => ({ ok: true }),
+      removeCoupon: () => {},
+      getCartTotals: () => ({ itemCount: 0, subtotal: 0, discount: 0, shipping: 0, tax: 0, total: 0, couponCode: null }),
+      placeOrder: () => ({ ok: true }),
+      updateOrderStatus: () => ({ ok: true }),
+      activePageId: 'page_1',
+      project: createEmptyProject(),
+      isDesignMode: false,
+      ...overrides,
+    };
+  }
+
+  it('halts cyclic action chains with ActionExecutionLimitError at default and custom maxDepth', () => {
+    expect(DEFAULT_ACTION_MAX_DEPTH).toBe(16);
+    expect(DEFAULT_ACTION_MAX_STEPS).toBe(64);
+
+    let visits = 0;
+    const cyclicRuntime = makeMockRuntime({
+      navigate: (page) => {
+        visits += 1;
+        const nextPage = page === 'PageA' ? 'PageB' : 'PageA';
+        executeActionSteps(
+          [{ id: `cycle_${visits}`, type: 'action.navigate', params: { page: nextPage } }],
+          cyclicRuntime,
+        );
+      },
+    });
+
+    let caughtDefault: unknown;
+    try {
+      executeActionSteps(
+        [{ id: 'start', type: 'action.navigate', params: { page: 'PageA' } }],
+        cyclicRuntime,
+        undefined,
+        undefined,
+        { trace: true },
+      );
+    } catch (err) {
+      caughtDefault = err;
+    }
+
+    expect(caughtDefault).toBeInstanceOf(ActionExecutionLimitError);
+    const defaultErr = caughtDefault as ActionExecutionLimitError;
+    expect(defaultErr.limitType).toBe('maxDepth');
+    expect(defaultErr.limit).toBe(16);
+    expect(defaultErr.actual).toBe(17);
+    expect(defaultErr.trace?.length).toBe(16);
+
+    // Custom maxDepth recovers cleanly and allows subsequent valid executions
+    let caughtCustom: unknown;
+    try {
+      executeActionSteps(
+        [{ id: 'start_custom', type: 'action.navigate', params: { page: 'PageA' } }],
+        cyclicRuntime,
+        undefined,
+        undefined,
+        { maxDepth: 3 },
+      );
+    } catch (err) {
+      caughtCustom = err;
+    }
+    expect(caughtCustom).toBeInstanceOf(ActionExecutionLimitError);
+    expect((caughtCustom as ActionExecutionLimitError).limit).toBe(3);
+    expect((caughtCustom as ActionExecutionLimitError).actual).toBe(4);
+
+    // After recovery, normal non-cyclic execution still succeeds
+    const cleanRuntime = makeMockRuntime();
+    const okRes = executeActionSteps(
+      [{ id: 'ok1', type: 'action.show_notification', params: { message: 'Recovered' } }],
+      cleanRuntime,
+    );
+    expect(okRes.executed).toBe(1);
+    expect(okRes.aborted).toBe(false);
+  });
+
+  it('enforces default and custom maxSteps across flat and nested action chains', () => {
+    const runtime = makeMockRuntime();
+    const makeSteps = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `s_${i + 1}`,
+        type: 'action.update_variable' as const,
+        params: { variable: 'counter', value: i + 1 },
+      }));
+
+    // Exactly 64 steps passes under default limit
+    const exactRes = executeActionSteps(makeSteps(64), runtime);
+    expect(exactRes.executed).toBe(64);
+    expect(exactRes.aborted).toBe(false);
+
+    // 65 steps throws ActionExecutionLimitError (maxSteps)
+    let caught: unknown;
+    try {
+      executeActionSteps(makeSteps(65), runtime);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ActionExecutionLimitError);
+    expect((caught as ActionExecutionLimitError).limitType).toBe('maxSteps');
+    expect((caught as ActionExecutionLimitError).limit).toBe(64);
+    expect((caught as ActionExecutionLimitError).actual).toBe(65);
+
+    // Custom maxSteps spans nested re-entrant executions
+    const nestedRuntime = makeMockRuntime({
+      navigate: () => {
+        executeActionSteps(makeSteps(4), nestedRuntime);
+      },
+    });
+    expect(() =>
+      executeActionSteps(
+        [
+          { id: 'n1', type: 'action.update_variable', params: { variable: 'a', value: 1 } },
+          { id: 'n2', type: 'action.navigate', params: { page: 'Sub' } },
+        ],
+        nestedRuntime,
+        undefined,
+        undefined,
+        { maxSteps: 5 },
+      ),
+    ).toThrow(ActionExecutionLimitError);
+  });
+
+  it('rejects prototype-chain keys in condition evaluation and template interpolation without eval/Function', async () => {
+    const ctx = {
+      variables: { total: 25, user: { name: 'Ada', role: 'admin' } },
+      form: { title: 'Coffee' },
+      payload: { id: 'rec_1', items: [{ title: 'Espresso' }] },
+    };
+
+    // Valid condition evaluation & nested safe path access
+    expect(
+      evaluateCondition(
+        { leftSource: 'variable', leftKey: 'user.role', operator: 'eq', rightValue: 'admin' },
+        ctx,
+      ),
+    ).toBe(true);
+    // Inherited Object.prototype property is treated as missing (not leaked)
+    expect(
+      evaluateCondition(
+        { leftSource: 'variable', leftKey: 'toString', operator: 'isNotEmpty' },
+        ctx,
+      ),
+    ).toBe(false);
+
+    // Prototype-chain keys rejected in evaluateCondition
+    for (const badKey of [
+      '__proto__',
+      'constructor',
+      'prototype',
+      'user.__proto__.polluted',
+      'user.constructor.prototype',
+      'user["__proto__"]',
+    ]) {
+      expect(() =>
+        evaluateCondition({ leftSource: 'variable', leftKey: badKey, operator: 'isNotEmpty' }, ctx),
+      ).toThrow(UnsafeExpressionError);
+    }
+
+    // Valid template interpolation
+    expect(
+      interpolateTemplate(
+        'Order {{payload.id}} for {{variables.user.name}}: {{form.title}} ({{payload.items[0].title}})',
+        ctx,
+      ),
+    ).toBe('Order rec_1 for Ada: Coffee (Espresso)');
+    expect(interpolateTemplate('Plain text with no tokens', ctx)).toBe('Plain text with no tokens');
+    expect(interpolateTemplate('Inherited {{variables.toString}}', ctx)).toBe('Inherited ');
+
+    // Prototype-chain keys and arbitrary code expressions rejected in interpolateTemplate
+    for (const badTemplate of [
+      '{{__proto__}}',
+      '{{constructor}}',
+      '{{prototype}}',
+      '{{variables.__proto__.polluted}}',
+      '{{variables.user.constructor.prototype}}',
+      '{{form["__proto__"]}}',
+      "{{payload['constructor']}}",
+      '{{process.exit(1)}}',
+      '{{1 + 1}}',
+      '{{}}',
+    ]) {
+      expect(() => interpolateTemplate(badTemplate, ctx)).toThrow(UnsafeExpressionError);
+    }
+
+    // Action execution interpolates safe templates and rejects prototype keys in templates & targets
+    const notifications: string[] = [];
+    const vars: Record<string, unknown> = { greeting: 'Welcome' };
+    const runtime = makeMockRuntime(
+      {
+        showNotification: (m) => { notifications.push(m); },
+      },
+      vars,
+    );
+    executeActionSteps(
+      [
+        { id: 't1', type: 'action.calculate_sum', params: { collectionId: 'expenses', field: 'amount', variable: 'totalExp' } },
+        { id: 't2', type: 'action.show_notification', params: { message: '{{variables.greeting}} {{form.title}}: {{variables.totalExp}}' } },
+      ],
+      runtime,
+      undefined,
+      'form_1',
+    );
+    expect(notifications).toEqual(['Welcome Taxi: 42']);
+
+    expect(() =>
+      executeActionSteps(
+        [{ id: 'bad_tpl', type: 'action.show_notification', params: { message: 'Leak {{variables.constructor.name}}' } }],
+        runtime,
+      ),
+    ).toThrow(UnsafeExpressionError);
+
+    expect(() =>
+      executeActionSteps(
+        [{ id: 'bad_var', type: 'action.update_variable', params: { variable: '__proto__', value: 'polluted' } }],
+        runtime,
+      ),
+    ).toThrow(UnsafeExpressionError);
+
+    expect(() =>
+      evaluateCondition(
+        { leftSource: 'variable', leftKey: 'total', operator: 'eq', rightValue: '{{__proto__.polluted}}' },
+        ctx,
+      ),
+    ).toThrow(UnsafeExpressionError);
+
+    expect(() =>
+      executeActionSteps(
+        [
+          {
+            id: 'bad_params',
+            type: 'action.create_record',
+            params: JSON.parse('{"collectionId":"expenses","data":{"__proto__":{"polluted":true}}}'),
+          },
+        ],
+        runtime,
+      ),
+    ).toThrow(UnsafeExpressionError);
+
+    // Static invariant: zero eval() or new Function() in action engine source
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const engineSource = readFileSync(resolve(__dirname, '../src/actions/engine.ts'), 'utf8');
+    expect(engineSource).not.toMatch(/\beval\s*\(/);
+    expect(engineSource).not.toMatch(/\bnew\s+Function\b/);
+    expect(engineSource).not.toMatch(/\bFunction\s*\(/);
+  });
+
+  it('returns an optional structured execution trace for executed, skipped, and aborted steps', () => {
+    const vars: Record<string, unknown> = { allowNav: false };
+    const runtime = makeMockRuntime(
+      {
+        createRecord: () => ({ ok: false, error: 'Amount must be positive' }),
+      },
+      vars,
+    );
+
+    const steps = [
+      { id: 's1', type: 'action.calculate_sum' as const, params: { collectionId: 'expenses', field: 'amount', variable: 'sum' } },
+      {
+        id: 's2',
+        type: 'action.navigate' as const,
+        params: { page: 'Reports' },
+        condition: { leftSource: 'variable' as const, leftKey: 'allowNav', operator: 'eq' as const, rightValue: true },
+      },
+      { id: 's3', type: 'action.create_record' as const, params: { collectionId: 'expenses' } },
+    ];
+
+    // Trace is omitted unless requested
+    const noTraceRes = executeActionSteps(steps, runtime);
+    expect(noTraceRes.trace).toBeUndefined();
+
+    // Trace records step, actionType, target, durationMs, status
+    const tracedRes = executeActionSteps(steps, runtime, undefined, undefined, { trace: true });
+    expect(tracedRes.aborted).toBe(true);
+    expect(tracedRes.executed).toBe(1);
+    expect(tracedRes.error).toBe('Amount must be positive');
+    expect(tracedRes.trace).toHaveLength(3);
+
+    const [t1, t2, t3] = tracedRes.trace!;
+    expect(t1).toMatchObject({ step: 1, actionType: 'action.calculate_sum', target: 'expenses', status: 'executed' });
+    expect(t1.durationMs).toBeGreaterThanOrEqual(0);
+    expect(t2).toMatchObject({ step: 2, actionType: 'action.navigate', target: 'Reports', status: 'skipped' });
+    expect(t2.durationMs).toBeGreaterThanOrEqual(0);
+    expect(t3).toMatchObject({ step: 3, actionType: 'action.create_record', target: 'expenses', status: 'aborted' });
+    expect(t3.durationMs).toBeGreaterThanOrEqual(0);
+
+    // Nested chained executions are included in the shared trace with accurate depth & step numbers
+    const chainedRuntime = makeMockRuntime({
+      navigate: (page) => {
+        if (page === 'Details') {
+          executeActionSteps(
+            [{ id: 'child_1', type: 'action.open_modal', params: { modalId: 'detail_modal' } }],
+            chainedRuntime,
+          );
+        }
+      },
+    });
+    const chainedRes = executeActionSteps(
+      [{ id: 'parent_1', type: 'action.navigate', params: { page: 'Details' } }],
+      chainedRuntime,
+      undefined,
+      undefined,
+      { trace: true },
+    );
+    expect(chainedRes.aborted).toBe(false);
+    expect(chainedRes.trace).toHaveLength(2);
+    expect(chainedRes.trace![0]).toMatchObject({
+      step: 1,
+      actionType: 'action.navigate',
+      target: 'Details',
+      status: 'executed',
+      depth: 1,
+    });
+    expect(chainedRes.trace![1]).toMatchObject({
+      step: 2,
+      actionType: 'action.open_modal',
+      target: 'detail_modal',
+      status: 'executed',
+      depth: 2,
+    });
   });
 });
