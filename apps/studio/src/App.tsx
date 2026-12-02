@@ -1,5 +1,5 @@
 import { AUTH_COMPANION_CSS, CINEMATIC_TYPOGRAPHY_CSS, STOREFRONT_PRESENTATION_CSS } from '@templateforge/core';
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
   DndContext,
   DragEndEvent,
@@ -15,11 +15,30 @@ import { LeftSidebar } from './components/LeftSidebar';
 import { DesignCanvas } from './components/DesignCanvas';
 import { LivePreview } from './components/LivePreview';
 import { RightInspector } from './components/RightInspector';
-import { CommandEditor } from './components/CommandEditor';
 import { DataManager } from './components/DataManager';
-import { StoreManagementPanel } from './components/StoreManagementPanel';
-import { AiAssistantPanel } from './components/AiAssistantPanel';
-import { PublishPanel } from './components/PublishPanel';
+
+const StoreManagementPanel = lazy(() =>
+  import('./components/StoreManagementPanel').then((m) => ({ default: m.StoreManagementPanel })),
+);
+const CommandEditor = lazy(() =>
+  import('./components/CommandEditor').then((m) => ({ default: m.CommandEditor })),
+);
+const AiAssistantPanel = lazy(() =>
+  import('./components/AiAssistantPanel').then((m) => ({ default: m.AiAssistantPanel })),
+);
+const PublishPanel = lazy(() =>
+  import('./components/PublishPanel').then((m) => ({ default: m.PublishPanel })),
+);
+
+const PanelLoadingFallback: React.FC<{ label?: string }> = ({ label = 'Loading panel...' }) => (
+  <div
+    role="status"
+    aria-live="polite"
+    className="flex-1 flex items-center justify-center bg-slate-950 text-slate-400 text-xs p-6"
+  >
+    <span>{label}</span>
+  </div>
+);
 
 export default function App() {
   const {
@@ -134,10 +153,22 @@ export default function App() {
           {/* Center Workspace */}
           {editorMode === 'design' && <DesignCanvas />}
           {editorMode === 'preview' && <LivePreview />}
-          {editorMode === 'store-admin' && <StoreManagementPanel />}
-          {editorMode === 'commands' && <CommandEditor />}
+          {editorMode === 'store-admin' && (
+            <Suspense fallback={<PanelLoadingFallback label="Loading Store Management..." />}>
+              <StoreManagementPanel />
+            </Suspense>
+          )}
+          {editorMode === 'commands' && (
+            <Suspense fallback={<PanelLoadingFallback label="Loading Command Editor..." />}>
+              <CommandEditor />
+            </Suspense>
+          )}
           {editorMode === 'data' && <DataManager />}
-          {editorMode === 'publish' && <PublishPanel />}
+          {editorMode === 'publish' && (
+            <Suspense fallback={<PanelLoadingFallback label="Loading Publish Panel..." />}>
+              <PublishPanel />
+            </Suspense>
+          )}
 
           {/* Desktop Right Inspector */}
           {isDesktop && editorMode === 'design' && (
@@ -149,7 +180,9 @@ export default function App() {
           {/* AI Assistant Panel */}
           {isDesktop && aiPanelOpen && (
             <div className="flex h-full">
-              <AiAssistantPanel onClose={() => setAiPanelOpen(false)} />
+              <Suspense fallback={<PanelLoadingFallback label="Loading AI Assistant..." />}>
+                <AiAssistantPanel onClose={() => setAiPanelOpen(false)} />
+              </Suspense>
             </div>
           )}
 
@@ -176,7 +209,9 @@ export default function App() {
                   )}
                   {mobileSheet === 'inspector' && <RightInspector />}
                   {mobileSheet === 'ai' && (
-                    <AiAssistantPanel onClose={() => setMobileSheet('none')} />
+                    <Suspense fallback={<PanelLoadingFallback label="Loading AI Assistant..." />}>
+                      <AiAssistantPanel onClose={() => setMobileSheet('none')} />
+                    </Suspense>
                   )}
                 </div>
               </div>

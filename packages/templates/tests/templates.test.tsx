@@ -1,15 +1,58 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
+  applyCommands,
+  createEmptyProject,
   DataEngine,
   MemoryStorageAdapter,
+  parseCommandScript,
   ProjectSchema,
   TemplateRegistry,
+  type Project,
 } from '@templateforge/core';
 import {
   COMPLETE_PROJECT_TEMPLATES,
   createDefaultRegistry,
   createProjectFromCompleteTemplate,
+  FALLBACK_ICON,
+  ICON_MAP,
+  renderLucideIcon,
 } from '../src/index.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '../../..');
+const TEMPLATES_SRC_DIR = path.resolve(__dirname, '../src');
+const EXAMPLES_DIR = path.resolve(REPO_ROOT, 'examples');
+
+function collectSourceFiles(dir: string, acc: string[] = []): string[] {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectSourceFiles(full, acc);
+    } else if (/\.(ts|tsx)$/.test(entry.name)) {
+      acc.push(full);
+    }
+  }
+  return acc;
+}
+
+function collectProjectIcons(project: Project, target: Set<string>): void {
+  for (const page of project.pages) {
+    if (page.icon) target.add(page.icon);
+    for (const comp of Object.values(page.components)) {
+      if (typeof comp.props.icon === 'string' && comp.props.icon.trim()) {
+        target.add(comp.props.icon.trim());
+      }
+      if (comp.templateId === 'ui.icon' && typeof comp.props.name === 'string' && comp.props.name.trim()) {
+        target.add(comp.props.name.trim());
+      }
+    }
+  }
+}
 
 describe('packages/templates — centralized template library', () => {
   it('registers all 100 templates across all 10 categories with valid schemas and defaults', () => {
@@ -111,5 +154,77 @@ describe('packages/templates — centralized template library', () => {
     });
     expect(registry.has('business.invoice_badge')).toBe(true);
     expect(registry.listManifests().length).toBe(101);
+  });
+
+  it('replaces wildcard lucide-react import with explicit ICON_MAP covering all templates and examples', () => {
+    const helpersSource = fs.readFileSync(path.join(TEMPLATES_SRC_DIR, 'runtime/helpers.tsx'), 'utf8');
+    expect(helpersSource).not.toMatch(/import\s+\*\s+as\s+\w+\s+from\s+['"]lucide-react['"]/);
+
+    const referencedIcons = new Set<string>();
+
+    // 1. Hardcoded icon literals inside packages/templates/src
+    for (const file of collectSourceFiles(TEMPLATES_SRC_DIR)) {
+      const text = fs.readFileSync(file, 'utf8');
+      for (const match of text.matchAll(/renderLucideIcon\([^)]*['"]([A-Za-z0-9]+)['"]/g)) {
+        referencedIcons.add(match[1]);
+      }
+      for (const match of text.matchAll(/\bicon:\s*['"]([A-Za-z0-9]+)['"]/g)) {
+        referencedIcons.add(match[1]);
+      }
+    }
+
+    // 2. All 100 template manifests' default icon props
+    const registry = createDefaultRegistry();
+    for (const manifest of registry.listManifests()) {
+      for (const [key, schema] of Object.entries(manifest.properties)) {
+        if ((schema.type === 'icon' || key === 'icon') && typeof schema.default === 'string' && schema.default.trim()) {
+          referencedIcons.add(schema.default.trim());
+        }
+      }
+    }
+
+    // 3. Default blank project and all complete project starter templates
+    collectProjectIcons(createEmptyProject({ name: 'Blank' }), referencedIcons);
+    for (const meta of COMPLETE_PROJECT_TEMPLATES) {
+      if (meta.icon) referencedIcons.add(meta.icon);
+      const project = createProjectFromCompleteTemplate(meta.id);
+      collectProjectIcons(project, referencedIcons);
+    }
+
+    // 4. All examples/*.dsl.md compiled projects
+    for (const file of fs.readdirSync(EXAMPLES_DIR)) {
+      if (!file.endsWith('.dsl.md')) continue;
+      const content = fs.readFileSync(path.join(EXAMPLES_DIR, file), 'utf8');
+      const parsed = parseCommandScript(content);
+      expect(parsed.valid, `Failed to parse ${file}: ${parsed.errors.map((e) => e.message).join('; ')}`).toBe(true);
+      const result = applyCommands(createEmptyProject({ name: file }), parsed.commands, registry);
+      expect(result.ok, `Failed to apply ${file}: ${result.errors.map((e) => e.message).join('; ')}`).toBe(true);
+      collectProjectIcons(result.project, referencedIcons);
+    }
+
+    expect(referencedIcons.size).toBeGreaterThanOrEqual(60);
+
+    // Every referenced icon must exist explicitly in ICON_MAP and render an <svg>
+    const missingIcons: string[] = [];
+    for (const iconName of referencedIcons) {
+      if (!Object.prototype.hasOwnProperty.call(ICON_MAP, iconName)) {
+        missingIcons.push(iconName);
+        continue;
+      }
+      const markup = renderToStaticMarkup(renderLucideIcon(iconName, 20, 'test-icon'));
+      expect(markup, `Icon "${iconName}" did not render an <svg>`).toContain('<svg');
+      expect(markup).toContain('test-icon');
+    }
+    expect(missingIcons, `Missing icons in ICON_MAP: ${missingIcons.join(', ')}`).toEqual([]);
+
+    // Fallback icon must safely render for unknown names, prototype keys, and empty values
+    expect(FALLBACK_ICON).toBeDefined();
+    const fallbackMarkup = renderToStaticMarkup(renderLucideIcon('NonExistentIcon999', 18));
+    expect(fallbackMarkup).toContain('<svg');
+    expect(renderToStaticMarkup(renderLucideIcon('toString', 18))).toBe(fallbackMarkup);
+    expect(renderToStaticMarkup(renderLucideIcon('constructor', 18))).toBe(fallbackMarkup);
+    expect(renderToStaticMarkup(renderLucideIcon('__proto__', 18))).toBe(fallbackMarkup);
+    expect(renderToStaticMarkup(renderLucideIcon('', 18))).toContain('<svg');
+    expect(renderToStaticMarkup(renderLucideIcon(undefined, 18))).toContain('<svg');
   });
 });
