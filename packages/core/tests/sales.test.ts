@@ -5,18 +5,22 @@ import {
   currencyExponent,
   DataEngine,
   evaluateFlashSaleStatus,
+  exportOrdersToCsv,
   fromMinorUnits,
   isWithinSaleWindow,
   LocalPersonalizationStore,
   MemoryStorageAdapter,
+  ORDER_CSV_COLUMNS,
   PERSONALIZATION_STORAGE_PREFIX,
   personalizationStorageKey,
   priceCartWithFlashSalesAndCoupon,
   roundHalfUp,
   roundHalfUpRatio,
+  sanitizeCsvCell,
   selectActiveOfferForProduct,
   toMinorUnits,
   validateCouponFlashSaleStacking,
+  type CouponErrorCode,
   type CouponStackingPolicy,
   type FlashSaleCampaign,
 } from '../src/index.js';
@@ -150,6 +154,7 @@ describe('packages/core — LocalPersonalizationStore', () => {
 
 function createCommerceFixture(options: {
   currency?: string;
+  now?: () => number;
   products: Array<{ id: string; name: string; price: number; stock: number }>;
   coupons?: Array<{
     id: string;
@@ -157,6 +162,11 @@ function createCommerceFixture(options: {
     type: 'percent' | 'fixed';
     value: number;
     minOrder?: number;
+    minSubtotal?: number;
+    expiresAt?: string | number | null;
+    maxUses?: number | null;
+    usedCount?: number;
+    maxUsesPerCustomer?: number | null;
     active?: boolean;
     stackableWithFlashSale?: boolean;
   }>;
@@ -186,6 +196,11 @@ function createCommerceFixture(options: {
           { name: 'type', label: 'Type', type: 'select', options: ['percent', 'fixed'] },
           { name: 'value', label: 'Value', type: 'number', required: true },
           { name: 'minOrder', label: 'Min Order', type: 'number' },
+          { name: 'minSubtotal', label: 'Min Subtotal', type: 'number' },
+          { name: 'expiresAt', label: 'Expires At', type: 'string' },
+          { name: 'maxUses', label: 'Max Uses', type: 'number' },
+          { name: 'usedCount', label: 'Used Count', type: 'number' },
+          { name: 'maxUsesPerCustomer', label: 'Max Uses Per Customer', type: 'number' },
           { name: 'active', label: 'Active', type: 'boolean' },
           { name: 'stackableWithFlashSale', label: 'Stackable', type: 'boolean' },
         ],
@@ -212,6 +227,7 @@ function createCommerceFixture(options: {
     namespace: `t08-${options.currency || 'USD'}`,
     storage,
     currency: options.currency,
+    now: options.now,
   });
   return { commerce, dataEngine };
 }
@@ -679,5 +695,412 @@ describe('packages/core — multi-currency minor units & half-up rounding policy
         }
       }
     }
+  });
+});
+
+describe('packages/core — coupon redemption caps, minSubtotal, expiration & CSV export hardening (T25)', () => {
+  it('enforces coupon expiresAt boundaries during applyCoupon, getCartTotals, and placeOrder with COUPON_EXPIRED', () => {
+    const expiresIso = '2026-12-01T12:00:00.000Z';
+    const expiresMs = Date.parse(expiresIso);
+    let currentNowMs = expiresMs - 1;
+
+    const { commerce, dataEngine } = createCommerceFixture({
+      currency: 'USD',
+      now: () => currentNowMs,
+      products: [{ id: 'p1', name: 'Espresso Grinder', price: 100, stock: 5 }],
+      coupons: [
+        { id: 'c_exp', code: 'TIMED20', type: 'percent', value: 20, expiresAt: expiresIso, active: true },
+        { id: 'c_bad_date', code: 'BADDATE', type: 'percent', value: 10, expiresAt: 'not-a-timestamp', active: true },
+      ],
+    });
+
+    commerce.addToCart('p1', 1);
+
+    // 1ms before expiration: allowed
+    const beforeRes = commerce.applyCoupon('TIMED20', { nowMs: expiresMs - 1 });
+    expect(beforeRes.ok).toBe(true);
+    expect(beforeRes.errorCode).toBeUndefined();
+
+    // Unparseable expiresAt fails closed with COUPON_EXPIRED
+    const badDateRes = commerce.applyCoupon('BADDATE', { nowMs: expiresMs - 10_000 });
+    expect(badDateRes.ok).toBe(false);
+    expect(badDateRes.errorCode).toBe('COUPON_EXPIRED' satisfies CouponErrorCode);
+
+    // At exact expiration timestamp (nowMs === expiresMs): applyCoupon rejects with COUPON_EXPIRED
+    const atExpiryRes = commerce.applyCoupon('TIMED20', { nowMs: expiresMs });
+    expect(atExpiryRes.ok).toBe(false);
+    expect(atExpiryRes.errorCode).toBe('COUPON_EXPIRED');
+
+    // Past expiration timestamp: getCartTotals drops expired coupon while keeping minor-unit invariant
+    const totalsAtExpiry = commerce.getCartTotals({ nowMs: expiresMs, taxRate: 0.1, shippingFee: 10, freeShippingMin: 200 });
+    expect(totalsAtExpiry.couponCode).toBeNull();
+    expect(totalsAtExpiry.discount).toBe(0);
+    expect(toMinorUnits(totalsAtExpiry.total, 'USD')).toBe(
+      toMinorUnits(totalsAtExpiry.subtotal, 'USD') -
+        toMinorUnits(totalsAtExpiry.discount, 'USD') +
+        toMinorUnits(totalsAtExpiry.shipping, 'USD') +
+        toMinorUnits(totalsAtExpiry.tax, 'USD'),
+    );
+
+    // Checkout after coupon applied earlier expires before checkout -> rejected with COUPON_EXPIRED, stock untouched
+    currentNowMs = expiresMs;
+    const checkoutExpired = commerce.placeOrder({
+      customerName: 'Alice',
+      customerEmail: 'alice@example.com',
+      shippingAddress: '100 Main St',
+      nowMs: expiresMs,
+    });
+    expect(checkoutExpired.ok).toBe(false);
+    expect(checkoutExpired.errorCode).toBe('COUPON_EXPIRED');
+    expect(dataEngine.listRecords('orders')).toHaveLength(0);
+    expect(dataEngine.listRecords('products').find((p) => p.id === 'p1')?.stock).toBe(5);
+
+    // Checkout 1ms before expiration succeeds and preserves exact minor-unit invariant
+    currentNowMs = expiresMs - 1;
+    const checkoutOk = commerce.placeOrder({
+      customerName: 'Alice',
+      customerEmail: 'alice@example.com',
+      shippingAddress: '100 Main St',
+      taxRate: 0.08,
+      shippingFee: 9.99,
+      freeShippingMin: 100,
+      nowMs: expiresMs - 1,
+    });
+    expect(checkoutOk.ok).toBe(true);
+    expect(checkoutOk.order?.discount).toBe(20);
+    expect(toMinorUnits(Number(checkoutOk.order?.total), 'USD')).toBe(
+      toMinorUnits(Number(checkoutOk.order?.subtotal), 'USD') -
+        toMinorUnits(Number(checkoutOk.order?.discount), 'USD') +
+        toMinorUnits(Number(checkoutOk.order?.shipping), 'USD') +
+        toMinorUnits(Number(checkoutOk.order?.tax), 'USD'),
+    );
+  });
+
+  it('enforces minSubtotal (and legacy minOrder) boundaries during applyCoupon and checkout with COUPON_MIN_SUBTOTAL', () => {
+    const usd = createCommerceFixture({
+      currency: 'USD',
+      products: [
+        { id: 'p_4999', name: 'Kettle', price: 49.99, stock: 10 },
+        { id: 'p_0001', name: 'Filter', price: 0.01, stock: 10 },
+      ],
+      coupons: [
+        { id: 'c_minsub', code: 'MIN50', type: 'fixed', value: 10, minSubtotal: 50, active: true },
+        { id: 'c_minord', code: 'LEGACY50', type: 'percent', value: 10, minOrder: 50, active: true },
+      ],
+    });
+
+    // 1 cent below minSubtotal ($49.99 < $50.00) -> rejected with COUPON_MIN_SUBTOTAL
+    usd.commerce.addToCart('p_4999', 1);
+    const belowMinSub = usd.commerce.applyCoupon('MIN50');
+    expect(belowMinSub.ok).toBe(false);
+    expect(belowMinSub.errorCode).toBe('COUPON_MIN_SUBTOTAL');
+
+    const belowLegacy = usd.commerce.applyCoupon('LEGACY50');
+    expect(belowLegacy.ok).toBe(false);
+    expect(belowLegacy.errorCode).toBe('COUPON_MIN_SUBTOTAL');
+
+    // Exact boundary ($49.99 + $0.01 = $50.00) -> allowed
+    usd.commerce.addToCart('p_0001', 1);
+    expect(usd.commerce.applyCoupon('MIN50').ok).toBe(true);
+
+    // Cart mutated below minSubtotal before checkout -> placeOrder rejects with COUPON_MIN_SUBTOTAL & preserves stock
+    usd.commerce.removeFromCart('p_0001');
+    const failedCheckout = usd.commerce.placeOrder({
+      customerName: 'Bob',
+      customerEmail: 'bob@example.com',
+      shippingAddress: '200 Oak Ave',
+      taxRate: 0.08,
+      shippingFee: 5,
+      freeShippingMin: 100,
+    });
+    expect(failedCheckout.ok).toBe(false);
+    expect(failedCheckout.errorCode).toBe('COUPON_MIN_SUBTOTAL');
+    expect(usd.dataEngine.listRecords('orders')).toHaveLength(0);
+    expect(usd.dataEngine.listRecords('products').find((p) => p.id === 'p_4999')?.stock).toBe(10);
+
+    // Restore exact $50.00 subtotal -> checkout succeeds with exact integer arithmetic
+    usd.commerce.addToCart('p_0001', 1);
+    const okCheckout = usd.commerce.placeOrder({
+      customerName: 'Bob',
+      customerEmail: 'bob@example.com',
+      shippingAddress: '200 Oak Ave',
+      taxRate: 0.085,
+      shippingFee: 7.5,
+      freeShippingMin: 100,
+    });
+    expect(okCheckout.ok).toBe(true);
+    expect(okCheckout.order?.subtotal).toBe(50);
+    expect(okCheckout.order?.discount).toBe(10);
+    expect(toMinorUnits(Number(okCheckout.order?.total), 'USD')).toBe(
+      toMinorUnits(Number(okCheckout.order?.subtotal), 'USD') -
+        toMinorUnits(Number(okCheckout.order?.discount), 'USD') +
+        toMinorUnits(Number(okCheckout.order?.shipping), 'USD') +
+        toMinorUnits(Number(okCheckout.order?.tax), 'USD'),
+    );
+
+    // Zero-decimal VND boundary: 99,999 < 100,000 fails; 100,000 succeeds
+    const vnd = createCommerceFixture({
+      currency: 'VND',
+      products: [
+        { id: 'v_99999', name: 'Ca Phe', price: 99999, stock: 5 },
+        { id: 'v_1', name: 'Duong', price: 1, stock: 5 },
+      ],
+      coupons: [{ id: 'vc_min', code: 'VND100K', type: 'fixed', value: 15000, minSubtotal: 100000, active: true }],
+    });
+    vnd.commerce.addToCart('v_99999', 1);
+    const vndBelow = vnd.commerce.applyCoupon('VND100K');
+    expect(vndBelow.ok).toBe(false);
+    expect(vndBelow.errorCode).toBe('COUPON_MIN_SUBTOTAL');
+    vnd.commerce.addToCart('v_1', 1);
+    expect(vnd.commerce.applyCoupon('VND100K').ok).toBe(true);
+  });
+
+  it('enforces global maxUses and per-customer maxUsesPerCustomer caps with COUPON_USAGE_LIMIT', () => {
+    const { commerce, dataEngine } = createCommerceFixture({
+      currency: 'USD',
+      products: [{ id: 'p1', name: 'Mechanical Keyboard', price: 80, stock: 10 }],
+      coupons: [
+        { id: 'c_cap2', code: 'CAP2', type: 'fixed', value: 15, maxUses: 2, active: true },
+        { id: 'c_zero', code: 'ZEROUSES', type: 'percent', value: 10, maxUses: 0, active: true },
+        { id: 'c_seeded', code: 'EXHAUSTED', type: 'percent', value: 10, maxUses: 3, usedCount: 3, active: true },
+        {
+          id: 'c_per_cust',
+          code: 'ONCEPERUSER',
+          type: 'percent',
+          value: 25,
+          maxUses: 5,
+          maxUsesPerCustomer: 1,
+          active: true,
+        },
+      ],
+    });
+
+    commerce.addToCart('p1', 1);
+
+    // maxUses: 0 and seeded usedCount >= maxUses immediately fail with COUPON_USAGE_LIMIT
+    const zeroRes = commerce.applyCoupon('ZEROUSES');
+    expect(zeroRes.ok).toBe(false);
+    expect(zeroRes.errorCode).toBe('COUPON_USAGE_LIMIT');
+
+    const seededRes = commerce.applyCoupon('EXHAUSTED');
+    expect(seededRes.ok).toBe(false);
+    expect(seededRes.errorCode).toBe('COUPON_USAGE_LIMIT');
+
+    // Global maxUses: 2 -> first two redemptions succeed, third fails
+    expect(commerce.applyCoupon('CAP2').ok).toBe(true);
+    const order1 = commerce.placeOrder({
+      customerName: 'User One',
+      customerEmail: 'one@example.com',
+      shippingAddress: '1 First St',
+      idempotencyKey: 'cap2-order-1',
+    });
+    expect(order1.ok).toBe(true);
+    expect(order1.order?.discount).toBe(15);
+    expect(dataEngine.listRecords('coupons').find((c) => c.id === 'c_cap2')?.usedCount).toBe(1);
+
+    // Idempotent retry of order 1 still returns existing order cleanly
+    const order1Retry = commerce.placeOrder({
+      customerName: 'User One',
+      customerEmail: 'one@example.com',
+      shippingAddress: '1 First St',
+      idempotencyKey: 'cap2-order-1',
+    });
+    expect(order1Retry.ok).toBe(true);
+    expect(order1Retry.duplicate).toBe(true);
+    expect(order1Retry.order?.id).toBe(order1.order?.id);
+
+    // Second redemption hits cap = 2
+    commerce.addToCart('p1', 1);
+    expect(commerce.applyCoupon('CAP2').ok).toBe(true);
+    const order2 = commerce.placeOrder({
+      customerName: 'User Two',
+      customerEmail: 'two@example.com',
+      shippingAddress: '2 Second St',
+      idempotencyKey: 'cap2-order-2',
+    });
+    expect(order2.ok).toBe(true);
+    expect(dataEngine.listRecords('coupons').find((c) => c.id === 'c_cap2')?.usedCount).toBe(2);
+
+    // Third attempt fails at applyCoupon with COUPON_USAGE_LIMIT
+    commerce.addToCart('p1', 1);
+    const thirdApply = commerce.applyCoupon('CAP2');
+    expect(thirdApply.ok).toBe(false);
+    expect(thirdApply.errorCode).toBe('COUPON_USAGE_LIMIT');
+
+    // Per-customer cap (maxUsesPerCustomer: 1): Alice succeeds once, blocked on 2nd attempt; Bob still allowed
+    expect(commerce.applyCoupon('ONCEPERUSER', { customerEmail: 'alice@example.com' }).ok).toBe(true);
+    const aliceOrder1 = commerce.placeOrder({
+      customerName: 'Alice',
+      customerEmail: 'alice@example.com',
+      shippingAddress: '10 Pine Rd',
+    });
+    expect(aliceOrder1.ok).toBe(true);
+    expect(aliceOrder1.order?.discount).toBe(20); // 25% of $80
+
+    // Alice blocked at applyCoupon when email is provided (case-insensitive)
+    commerce.addToCart('p1', 1);
+    const aliceApply2 = commerce.applyCoupon('ONCEPERUSER', { customerEmail: 'ALICE@example.com' });
+    expect(aliceApply2.ok).toBe(false);
+    expect(aliceApply2.errorCode).toBe('COUPON_USAGE_LIMIT');
+
+    // Even if applied without email, checkout enforces per-customer cap and leaves stock intact
+    const stockBeforeBlockedCheckout = Number(
+      dataEngine.listRecords('products').find((p) => p.id === 'p1')?.stock,
+    );
+    expect(commerce.applyCoupon('ONCEPERUSER').ok).toBe(true);
+    const aliceOrder2 = commerce.placeOrder({
+      customerName: 'Alice',
+      customerEmail: 'ALICE@example.com',
+      shippingAddress: '10 Pine Rd',
+    });
+    expect(aliceOrder2.ok).toBe(false);
+    expect(aliceOrder2.errorCode).toBe('COUPON_USAGE_LIMIT');
+    expect(dataEngine.listRecords('products').find((p) => p.id === 'p1')?.stock).toBe(
+      stockBeforeBlockedCheckout,
+    );
+
+    // Bob (distinct customer) succeeds with the same coupon
+    const bobOrder = commerce.placeOrder({
+      customerName: 'Bob',
+      customerEmail: 'bob@example.com',
+      shippingAddress: '20 Maple Rd',
+    });
+    expect(bobOrder.ok).toBe(true);
+    expect(bobOrder.order?.discount).toBe(20);
+
+    // Exhaustion between applyCoupon and placeOrder (race simulation): coupon capped while in cart
+    dataEngine.createRecord('coupons', {
+      id: 'c_race',
+      code: 'RACE1',
+      type: 'fixed',
+      value: 5,
+      maxUses: 1,
+      usedCount: 0,
+      active: true,
+    });
+    commerce.addToCart('p1', 1);
+    expect(commerce.applyCoupon('RACE1').ok).toBe(true);
+    // Simulate another checkout consuming the final slot before placeOrder executes
+    dataEngine.updateRecord('coupons', 'c_race', { usedCount: 1 });
+    const stockBeforeRace = Number(dataEngine.listRecords('products').find((p) => p.id === 'p1')?.stock);
+    const raceCheckout = commerce.placeOrder({
+      customerName: 'Charlie',
+      customerEmail: 'charlie@example.com',
+      shippingAddress: '30 Cedar Ave',
+    });
+    expect(raceCheckout.ok).toBe(false);
+    expect(raceCheckout.errorCode).toBe('COUPON_USAGE_LIMIT');
+    expect(dataEngine.listRecords('products').find((p) => p.id === 'p1')?.stock).toBe(stockBeforeRace);
+
+    // Deterministic validation precedence: expired takes priority over usage limit and minSubtotal
+    const precedence = validateCouponFlashSaleStacking({
+      subtotalMinor: 1000,
+      flashSaleSubtotalMinor: 0,
+      nonSaleSubtotalMinor: 1000,
+      coupon: {
+        code: 'MULTI',
+        type: 'percent',
+        value: 10,
+        minSubtotal: 50,
+        expiresAt: '2026-01-01T00:00:00.000Z',
+        maxUses: 1,
+        usedCount: 1,
+        active: true,
+      },
+      nowMs: Date.parse('2026-06-01T00:00:00.000Z'),
+      currency: 'USD',
+    });
+    expect(precedence.allowed).toBe(false);
+    expect(precedence.errorCode).toBe('COUPON_EXPIRED');
+  });
+
+  it('sanitizes formula-injection payloads across customer, product, and address cells in CSV order export', () => {
+    const { commerce, dataEngine } = createCommerceFixture({
+      currency: 'USD',
+      products: [
+        { id: 'p_evil', name: '=CMD|"/C calc"!A0', price: 50, stock: 5 },
+      ],
+      coupons: [
+        { id: 'c_ok', code: 'SAFE10', type: 'percent', value: 10, minSubtotal: 20, active: true },
+      ],
+    });
+
+    commerce.addToCart('p_evil', 2);
+    expect(commerce.applyCoupon('SAFE10').ok).toBe(true);
+
+    const evilCustomer = '=CMD|"/C calc"!A0';
+    const evilAddress = '@SUM(1+1)*cmd|"/C calc"!A0, "Suite 9"\nLine 2';
+    const evilPayment = '+HYPERLINK("https://evil.example","Pay")';
+
+    const placed = commerce.placeOrder({
+      customerName: evilCustomer,
+      customerEmail: 'buyer@example.com',
+      shippingAddress: evilAddress,
+      paymentMethod: evilPayment,
+      taxRate: 0.08,
+      shippingFee: 9.99,
+      freeShippingMin: 200,
+    });
+    expect(placed.ok).toBe(true);
+
+    // Also seed a raw order with leading-whitespace/control formula triggers in itemsSummary & customerName
+    dataEngine.createRecord('orders', {
+      id: 'ord_raw_inject',
+      orderNumber: '-2+3',
+      customerName: '\t=1+1',
+      customerEmail: '  =evil@example.com',
+      shippingAddress: '\r@SUM(A1:A2)',
+      paymentMethod: '-Cash',
+      itemsSummary: '=CMD|"/C powershell"!A0',
+      productNames: '+CMD|"/C calc"!A0',
+      couponCode: '=COUPON()',
+      subtotal: 100,
+      discount: 10,
+      shipping: 5,
+      tax: 7.2,
+      total: 102.2,
+      status: 'Pending',
+      createdAt: '2026-12-01',
+    });
+
+    const csv = commerce.exportOrdersCsv();
+    const firstLine = csv.split('\n')[0];
+    expect(firstLine).toBe(ORDER_CSV_COLUMNS.map((c) => sanitizeCsvCell(c)).join(','));
+
+    // Every formula-injection string must be neutralized via sanitizeCsvCell()
+    expect(csv).toContain(sanitizeCsvCell(evilCustomer));
+    expect(csv).toContain(sanitizeCsvCell(evilAddress));
+    expect(csv).toContain(sanitizeCsvCell(evilPayment));
+    expect(csv).toContain(sanitizeCsvCell('=CMD|"/C calc"!A0'));
+    expect(csv).toContain(sanitizeCsvCell('\t=1+1'));
+    expect(csv).toContain(sanitizeCsvCell('\r@SUM(A1:A2)'));
+    expect(csv).toContain(sanitizeCsvCell('=CMD|"/C powershell"!A0'));
+    expect(csv).toContain(sanitizeCsvCell('+CMD|"/C calc"!A0'));
+    expect(csv).toContain(sanitizeCsvCell('-2+3'));
+    expect(csv).toContain(sanitizeCsvCell('=COUPON()'));
+
+    // Raw unescaped formula cell starters must never appear right after a delimiter or newline
+    expect(csv).not.toContain(',=CMD|');
+    expect(csv).not.toContain(',@SUM(');
+    expect(csv).not.toContain(',+HYPERLINK(');
+    expect(csv).not.toContain(',-2+3,');
+
+    // Exact numeric totals remain uncorrupted and satisfy minor-unit accounting invariant
+    expect(placed.order?.subtotal).toBe(100);
+    expect(placed.order?.discount).toBe(10);
+    expect(placed.order?.shipping).toBe(9.99);
+    expect(placed.order?.tax).toBe(7.2);
+    expect(placed.order?.total).toBe(107.19);
+    expect(csv).toContain(',100,10,9.99,7.2,107.19');
+
+    // Standalone exportOrdersToCsv supports status filtering and custom sanitized columns
+    const filteredCsv = exportOrdersToCsv(dataEngine.listRecords('orders'), {
+      status: 'pending',
+      columns: ['orderNumber', '=evilHeader', 'customerName'],
+    });
+    const filteredLines = filteredCsv.split('\n');
+    expect(filteredLines).toHaveLength(2);
+    expect(filteredLines[0]).toBe("orderNumber,'=evilHeader,customerName");
+    expect(filteredLines[1]).toBe("'-2+3,,'\t=1+1");
   });
 });
