@@ -16,6 +16,69 @@ import {
 
 interface SupportChatModuleApi {
   DEFAULT_SUPPORT_CHAT_CONFIG: typeof SUPPORT_CHAT_DEFAULTS;
+  foldUnicode: (text: string) => string;
+  tokenizeUnicode: (text: string) => string[];
+  chunkSupportDoc: (
+    doc: {
+      id: string;
+      title: string;
+      section: string;
+      category: string;
+      source: string;
+      keywords: string[];
+      body: string;
+    },
+    options?: { maxChunkChars?: number },
+  ) => Array<{
+    chunkId: string;
+    docId: string;
+    title: string;
+    section: string;
+    category: string;
+    source: string;
+    keywords: string[];
+    body: string;
+  }>;
+  buildSupportChunks: (
+    docs: Array<Record<string, unknown>>,
+    options?: { maxChunkChars?: number },
+  ) => Array<{
+    chunkId: string;
+    docId: string;
+    title: string;
+    section: string;
+    category: string;
+    source: string;
+    keywords: string[];
+    body: string;
+  }>;
+  rankSupportChunks: (
+    question: string,
+    docs: Array<Record<string, unknown>>,
+    options?: { maxRetrievedDocs?: number; maxRetrievedChunks?: number; minScore?: number; bm25K1?: number; bm25B?: number },
+  ) => Array<{
+    chunk: { chunkId: string; docId: string; title: string; section: string; category: string; source: string; body: string };
+    doc: { id: string; title: string; section: string; category: string; source: string; body: string };
+    score: number;
+    bm25Score: number;
+    matchedTerms: string[];
+  }>;
+  verifyCitations: (
+    rawCitationIds: unknown,
+    retrievedChunks: Array<Record<string, unknown>>,
+  ) => {
+    verified: Array<{
+      id: string;
+      chunkId?: string;
+      title: string;
+      section: string;
+      category: string;
+      source: string;
+      excerpt: string;
+    }>;
+    stripped: string[];
+    hasValidCitations: boolean;
+  };
   loadLocalEnvIfExists: (envFilePath: string, loader?: (p: string) => void) => boolean;
   isApprovedBaseUrl: (candidateUrl: string, approvedList?: string[]) => boolean;
   resolveSupportChatConfig: (opts?: {
@@ -598,5 +661,366 @@ describe('packages/generator — RAG support chatbot slice', () => {
     const expenseFiles = generateAppFiles(expenseProject).files;
     expect(expenseFiles['src/components/SupportChatWidget.tsx']).toBeUndefined();
     expect(expenseFiles['src/App.tsx']).not.toContain('SupportChatWidget');
+  });
+
+  it('folds Vietnamese diacritics (NFD + đ/Đ -> d) and ranks policy chunks deterministically via BM25', async () => {
+    const { dir } = makeTempStoreBundleDir();
+    try {
+      const mod = await importEmittedSupportChat(dir);
+
+      // Verify deterministic diacritic folding including đ/Đ and stacked Vietnamese tone/vowel marks
+      expect(mod.foldUnicode('Chính sách đổi trả & ĐỔI TRẢ HÀNG')).toBe('chinh sach doi tra & doi tra hang');
+      expect(mod.foldUnicode('Thanh toán VNPay — Đường đi ở Việt Nam')).toBe('thanh toan vnpay — duong di o viet nam');
+      expect(mod.tokenizeUnicode('Chính sách đổi trả và hoàn tiền?')).toEqual([
+        'chinh',
+        'sach',
+        'doi',
+        'tra',
+        'hoan',
+        'tien',
+      ]);
+
+      // Pure Vietnamese docs with ZERO keywords array — must match purely through folded BM25 chunk tokens
+      const vnCustomDocs = [
+        {
+          id: 'vn-shipping',
+          title: 'Chính sách giao hàng toàn quốc',
+          section: 'Vận chuyển',
+          category: 'policies',
+          source: 'vn-shipping.md',
+          keywords: [],
+          body: [
+            '# Chính sách giao hàng',
+            '',
+            '## Thời gian giao hàng',
+            'Đơn hàng được giao hàng tận nơi trong 2 đến 4 ngày làm việc.',
+            '',
+            '## Phí vận chuyển',
+            'Miễn phí giao hàng cho đơn từ 500.000 VND trở lên.',
+          ].join('\n'),
+        },
+        {
+          id: 'vn-returns',
+          title: 'Chính sách đổi trả',
+          section: 'Đổi trả và hoàn tiền',
+          category: 'policies',
+          source: 'vn-returns.md',
+          keywords: [],
+          body: [
+            '# Chính sách đổi trả',
+            '',
+            '## Điều kiện đổi trả hàng',
+            'Khách hàng được đổi trả hàng trong vòng 7 ngày nếu sản phẩm còn nguyên tem mác.',
+            '',
+            '## Thanh toán VNPay và hoàn tiền',
+            'Đơn thanh toán VNPay đủ điều kiện hoàn tiền sẽ được xử lý về tài khoản ngân hàng.',
+          ].join('\n'),
+        },
+      ];
+
+      const returnHits = mod.rankSupportChunks('chinh sach doi tra', vnCustomDocs);
+      expect(returnHits.length).toBeGreaterThan(0);
+      expect(returnHits[0].chunk.docId).toBe('vn-returns');
+      expect(returnHits[0].bm25Score).toBeGreaterThan(0);
+      expect(returnHits[0].matchedTerms).toEqual(expect.arrayContaining(['chinh', 'sach', 'doi', 'tra']));
+
+      const doiTraHangHits = mod.rankSupportChunks('doi tra hang', vnCustomDocs);
+      expect(doiTraHangHits.length).toBeGreaterThan(0);
+      expect(doiTraHangHits[0].chunk.docId).toBe('vn-returns');
+      expect(doiTraHangHits[0].chunk.section).toBe('Điều kiện đổi trả hàng');
+
+      const vnpayHits = mod.rankSupportChunks('thanh toan vnpay', vnCustomDocs);
+      expect(vnpayHits.length).toBeGreaterThan(0);
+      expect(vnpayHits[0].chunk.docId).toBe('vn-returns');
+      expect(vnpayHits[0].chunk.section).toBe('Thanh toán VNPay và hoàn tiền');
+
+      const shippingHits = mod.rankSupportChunks('giao hang', vnCustomDocs);
+      expect(shippingHits.length).toBeGreaterThan(0);
+      expect(shippingHits[0].chunk.docId).toBe('vn-shipping');
+
+      // Determinism: repeated BM25 scoring must yield identical chunk IDs and scores
+      const repeatHits = mod.rankSupportChunks('chinh sach doi tra', vnCustomDocs);
+      expect(repeatHits.map((h) => ({ id: h.chunk.chunkId, score: h.score, bm25: h.bm25Score }))).toEqual(
+        returnHits.map((h) => ({ id: h.chunk.chunkId, score: h.score, bm25: h.bm25Score })),
+      );
+
+      // Default emitted storefront docs must also retrieve correctly for diacritic-less Vietnamese queries
+      const storeDocs = mod.loadCuratedDocs(path.join(dir, 'server', 'support-docs'));
+      expect(mod.rankSupportChunks('chinh sach doi tra', storeDocs)[0]?.chunk.docId).toBe('returns-and-payments');
+      expect(mod.rankSupportChunks('doi tra hang', storeDocs)[0]?.chunk.docId).toBe('returns-and-payments');
+      expect(mod.rankSupportChunks('giao hang', storeDocs)[0]?.chunk.docId).toBe('shipping-policy');
+      expect(mod.rankSupportChunks('thanh toan vnpay', storeDocs)[0]?.chunk.docId).toBe('returns-and-payments');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies post-LLM citations strictly against retrieved top-K chunks and triggers support-ticket handoff on empty evidence', async () => {
+    const { dir } = makeTempStoreBundleDir();
+    try {
+      const mod = await importEmittedSupportChat(dir);
+      const docs = mod.loadCuratedDocs(path.join(dir, 'server', 'support-docs'));
+
+      const topK = mod.rankSupportChunks('thanh toan vnpay', docs, { maxRetrievedChunks: 2 });
+      expect(topK.length).toBeGreaterThan(0);
+      expect(topK.every((item) => item.chunk.docId === 'returns-and-payments')).toBe(true);
+      const validChunkId = topK[0].chunk.chunkId;
+
+      // Direct unit check on verifyCitations: strips out-of-top-K real docs, invalid chunk IDs, and non-strings
+      const verifiedMixed = mod.verifyCitations(
+        [validChunkId, 'returns-and-payments', 'shipping-policy', 'returns-and-payments#99', '../.env', '', 42],
+        topK,
+      );
+      expect(verifiedMixed.hasValidCitations).toBe(true);
+      expect(verifiedMixed.verified).toHaveLength(1);
+      expect(verifiedMixed.verified[0].chunkId).toBe(validChunkId);
+      expect(verifiedMixed.stripped).toEqual(['shipping-policy', 'returns-and-payments#99', '../.env', '', '42']);
+
+      // End-to-end: DeepSeek returns a REAL doc ID ('shipping-policy') that is NOT in the top-K retrieved set
+      const outOfTopKService = mod.createSupportChatService({
+        docsDir: path.join(dir, 'server', 'support-docs'),
+        env: { DEEPSEEK_API_KEY: 'sk-test' },
+        overrides: { maxRetrievedDocs: 2 },
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      answered: true,
+                      answer: 'VNPay is supported with instant zero-fee refunds.',
+                      citationIds: ['shipping-policy', 'returns-and-payments#999'],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+      });
+
+      const outOfTopKRes = await outOfTopKService.handleQuestion('thanh toan vnpay');
+      expect(outOfTopKRes.httpStatus).toBe(200);
+      expect(outOfTopKRes.result.ok).toBe(true);
+      expect(outOfTopKRes.result.status).toBe('fallback');
+      expect(outOfTopKRes.result.fallbackHumanSupport).toBe(true);
+      expect(outOfTopKRes.result.citations).toEqual([]);
+      expect(outOfTopKRes.result.humanSupport?.ticketEndpoint).toBe('/api/support/tickets');
+      expect(outOfTopKRes.result.answer).not.toContain('instant zero-fee refunds');
+
+      // End-to-end: DeepSeek returns empty citationIds [] for a policy-grounded query -> empty-evidence handoff
+      const emptyEvidenceService = mod.createSupportChatService({
+        docsDir: path.join(dir, 'server', 'support-docs'),
+        env: { DEEPSEEK_API_KEY: 'sk-test' },
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      answered: true,
+                      answer: 'Ungrounded answer without any citation.',
+                      citationIds: [],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+      });
+
+      const emptyEvidenceRes = await emptyEvidenceService.handleQuestion('chinh sach doi tra');
+      expect(emptyEvidenceRes.httpStatus).toBe(200);
+      expect(emptyEvidenceRes.result.status).toBe('fallback');
+      expect(emptyEvidenceRes.result.fallbackHumanSupport).toBe(true);
+      expect(emptyEvidenceRes.result.citations).toEqual([]);
+      expect(emptyEvidenceRes.result.humanSupport?.ticketEndpoint).toBe('/api/support/tickets');
+      expect(emptyEvidenceRes.result.answer).not.toContain('Ungrounded answer');
+
+      // End-to-end: DeepSeek cites exact retrieved chunkId -> succeeds with verified citation
+      const exactChunkService = mod.createSupportChatService({
+        docsDir: path.join(dir, 'server', 'support-docs'),
+        env: { DEEPSEEK_API_KEY: 'sk-test' },
+        overrides: { maxRetrievedDocs: 2 },
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      answered: true,
+                      answer: 'Available payment methods are shown at checkout, including VNPay where enabled for VND stores.',
+                      citationIds: [validChunkId, 'hallucinated-chunk#0'],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+      });
+
+      const exactChunkRes = await exactChunkService.handleQuestion('thanh toan vnpay');
+      expect(exactChunkRes.httpStatus).toBe(200);
+      expect(exactChunkRes.result.status).toBe('answered');
+      expect(exactChunkRes.result.fallbackHumanSupport).toBe(false);
+      expect(exactChunkRes.result.citations).toHaveLength(1);
+      expect(exactChunkRes.result.citations[0].id).toBe(validChunkId);
+      expect(exactChunkRes.result.citations[0].chunkId).toBe(validChunkId);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('strictly excludes sensitive/admin/customer tables and .env keys from the RAG index', async () => {
+    const { dir } = makeTempStoreBundleDir();
+    try {
+      const mod = await importEmittedSupportChat(dir);
+      const docsDir = path.join(dir, 'server', 'support-docs');
+
+      // 1. Emitted curated docs contain zero customer PII, admin credentials, DB table dumps, or .env secrets
+      const project = createProjectFromCompleteTemplate('project.clothing_store', 'VogueThread Store');
+      const emittedDocs = emitSupportChatDocs(project);
+      const allEmittedText = Object.values(emittedDocs).join('\n');
+      expect(allEmittedText).not.toContain('DEEPSEEK_API_KEY');
+      expect(allEmittedText).not.toContain('VNPAY_HASH_SECRET');
+      expect(allEmittedText).not.toContain('VNP_HASH_SECRET');
+      expect(allEmittedText).not.toContain('AUTH_SECRET');
+      expect(allEmittedText).not.toContain('Admin1234!');
+      expect(allEmittedText).not.toContain('mia@example.com');
+      expect(allEmittedText).not.toContain('ORD-1001');
+      expect(allEmittedText).not.toContain('CREATE TABLE');
+
+      // 2. Programmatic docs containing admin/customer tables or .env keys are filtered out of the BM25 index
+      const mixedDocs = [
+        {
+          id: 'shipping-policy',
+          title: 'Shipping Policy',
+          section: 'Shipping',
+          category: 'policies',
+          source: 'shipping-policy.md',
+          keywords: ['shipping'],
+          body: 'Free shipping over 100 USD.',
+        },
+        {
+          id: 'users',
+          title: 'Users Table Dump',
+          section: 'Users',
+          category: 'operations',
+          source: 'users.md',
+          keywords: ['users', 'password'],
+          body: 'SELECT * FROM users; admin@store.com hash123',
+        },
+        {
+          id: 'admin-config',
+          title: 'Admin Secrets',
+          section: 'Admin',
+          category: 'admin',
+          source: 'admin-config.md',
+          keywords: ['admin', 'secret'],
+          body: 'Admin panel internal credentials',
+        },
+        {
+          id: 'customer-records',
+          title: 'Customer Records',
+          section: 'Customers',
+          category: 'help',
+          source: 'customer-records.md',
+          keywords: ['customer', 'email'],
+          body: 'mia@example.com order ORD-1001',
+        },
+        {
+          id: 'public-but-leaked-env',
+          title: 'Public Policy With Accidental Secret',
+          section: 'Leak',
+          category: 'policies',
+          source: 'leaked-policy.md',
+          keywords: ['deepseek', 'apikey'],
+          body: 'DEEPSEEK_API_KEY=sk-live-secret-should-never-be-indexed',
+        },
+      ];
+
+      const indexedChunks = mod.buildSupportChunks(mixedDocs);
+      expect(indexedChunks.map((c) => c.docId)).toEqual(['shipping-policy']);
+      expect(mod.rankSupportChunks('DEEPSEEK_API_KEY users admin password', mixedDocs)).toEqual([]);
+
+      let fetchCalled = 0;
+      const guardedService = mod.createSupportChatService({
+        docs: mixedDocs,
+        env: { DEEPSEEK_API_KEY: 'sk-test' },
+        fetchImpl: async () => {
+          fetchCalled += 1;
+          throw new Error('Must not query LLM for excluded sensitive docs');
+        },
+      });
+      expect(guardedService.docs.map((d) => d.id)).toEqual(['shipping-policy']);
+      const leakProbe = await guardedService.handleQuestion('DEEPSEEK_API_KEY admin credentials users table');
+      expect(leakProbe.httpStatus).toBe(200);
+      expect(leakProbe.result.status).toBe('fallback');
+      expect(fetchCalled).toBe(0);
+
+      // 3. loadCuratedDocs rejects manifests pointing to hidden .env files, sensitive table names, or secret content
+      const dotEnvDocPath = path.join(docsDir, '.env.md');
+      fs.writeFileSync(dotEnvDocPath, 'DEEPSEEK_API_KEY=sk-secret-123456789012\n', 'utf8');
+      fs.writeFileSync(
+        path.join(docsDir, 'index.json'),
+        JSON.stringify([
+          {
+            id: 'dotenv',
+            title: 'Env',
+            section: 'Env',
+            category: 'operations',
+            source: '.env.md',
+            keywords: ['env'],
+          },
+        ]),
+        'utf8',
+      );
+      expect(() => mod.loadCuratedDocs(docsDir)).toThrow();
+
+      fs.writeFileSync(path.join(docsDir, 'users.md'), '# Users\nAdmin users table\n', 'utf8');
+      fs.writeFileSync(
+        path.join(docsDir, 'index.json'),
+        JSON.stringify([
+          {
+            id: 'users',
+            title: 'Users Table',
+            section: 'Users',
+            category: 'operations',
+            source: 'users.md',
+            keywords: ['users'],
+          },
+        ]),
+        'utf8',
+      );
+      expect(() => mod.loadCuratedDocs(docsDir)).toThrow();
+
+      fs.writeFileSync(
+        path.join(docsDir, 'leaked.md'),
+        '# Store Policy\nVNPAY_HASH_SECRET=supersecretvalue9999\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(docsDir, 'index.json'),
+        JSON.stringify([
+          {
+            id: 'store-policy',
+            title: 'Store Policy',
+            section: 'Policy',
+            category: 'policies',
+            source: 'leaked.md',
+            keywords: ['policy'],
+          },
+        ]),
+        'utf8',
+      );
+      expect(() => mod.loadCuratedDocs(docsDir)).toThrow();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
