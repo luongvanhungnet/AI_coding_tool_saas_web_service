@@ -1,0 +1,32 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+I've finished implementing the cross-platform SDK/npm detection, bounded FIFO build queue, and structured error codes, and the 6 tests in `apps/build-agent/tests/agent.test.ts` pass. Waiting for `npm run typecheck` to finish before running `npm run build` and `npm test`.
+`npm run typecheck` passed across all workspaces; waiting for `npm run build` to finish.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+`npm run build` succeeded across all workspaces; waiting for `npm test` to finish.
+Task **T19 — Cross-platform `build-agent` SDK detection, build queue & error codes** is complete and committed on `release2` (`5b2f703`, `TASK.md` updated in `3c2e8a8`).
+
+### Files Changed
+- [envCheck.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/build-agent/src/envCheck.ts):
+  - Added `detectNpmVersion()` with `npm --version` fallback via `PATH` when sibling `npm-cli.js` next to `process.execPath` is absent.
+  - Added `getCandidateAndroidSdkPaths()` expanding Android SDK discovery to include `~/Library/Android/sdk` on macOS and `/opt/android-sdk` + `/usr/lib/android-sdk` on Linux alongside `ANDROID_HOME` / `ANDROID_SDK_ROOT` and Windows paths.
+  - Added optional `DetectEnvironmentOptions` parameter to `detectEnvironment()` for deterministic cross-platform testing while keeping the default call signature unchanged.
+- [builder.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/build-agent/src/builder.ts):
+  - Implemented bounded FIFO `BuildQueue` (`concurrency = 1`, `maxQueueDepth = 5`) rejecting overflow with `BuildAgentError` (`code: 'ERR_BUILD_QUEUE_FULL'`, `statusCode: 429`).
+  - Added `BuildAgentErrorCode`, `BuildAgentError`, `defaultInstructionForCode()`, and `isPathTraversalError()`.
+  - Updated `runNpm()` to fall back to `npm` on `PATH` when sibling `npm-cli.js` is absent.
+  - Attached stable machine-readable error codes (`ERR_PATH_TRAVERSAL`, `ERR_JDK_UNSUPPORTED`, `ERR_ANDROID_SDK_MISSING`, `ERR_BUILD_FAILED`), human-readable `message` / `error`, and `instructions` to all failure `BuildResult` objects.
+- [app.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/build-agent/src/app.ts):
+  - Serialized `/api/build/web`, `/api/build/web/zip`, and `/api/build/android` through the agent's `BuildQueue`, returning HTTP `429` with `ERR_BUILD_QUEUE_FULL` on queue overflow.
+  - Added pre-queue `isSafeRelativePath` checks so path-traversal file payloads fail immediately with HTTP `400` and `ERR_PATH_TRAVERSAL` without occupying queue slots.
+  - Standardized all error JSON payloads (including `onRequest` auth/origin guards, Zod validation, hosting routes, and Fastify error handler) with `ok: false`, stable `code` (`ERR_UNAUTHORIZED`, `ERR_ORIGIN_FORBIDDEN`, `ERR_PATH_TRAVERSAL`, `ERR_JDK_UNSUPPORTED`, `ERR_ANDROID_SDK_MISSING`, `ERR_BUILD_QUEUE_FULL`, `ERR_BUILD_FAILED`), `message`, `error`, and `instructions`.
+  - Preserved loopback-only binding, Bearer pairing auth, Origin allowlist, and sandboxed path guards.
+- [agent.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/build-agent/tests/agent.test.ts):
+  - Added unit and integration tests for `npm` PATH fallback, macOS/Linux/Windows Android SDK path discovery, FIFO `BuildQueue` serialization + HTTP `429` overflow across build endpoints, queue recovery after task failure, and all 7 structured error codes.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md):
+  - Marked `T19` as `[x]` in the Master Index table and task heading (`5b2f703`, `6 build-agent / 213 total`).
+
+### Verification Results
+- `npx vitest run apps/build-agent/tests/agent.test.ts` — **PASS** (1 file, 6/6 tests passed)
+- `npm run typecheck` — **PASS** (all 6 workspaces exited `0`)
+- `npm run build` — **PASS** (all 6 workspaces built cleanly, exited `0`)
+- `npm test` — **PASS** (17/17 test files, 213/213 tests passed)

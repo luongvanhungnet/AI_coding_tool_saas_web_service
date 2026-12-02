@@ -807,7 +807,7 @@ export const COMPLETE_PROJECT_TEMPLATES: CompleteProjectTemplateMeta[] = [
           { name: 'isbn', label: 'ISBN', type: 'string' },
         ],
         products: [
-          { id: 'bk_1', sku: 'BK-301', name: 'pragmatic Systems Architecture', category: 'Technology', price: 42, stock: 22, author: 'Elena Vance', publisher: 'TechPress', isbn: '978-0-13-468599-1', description: 'Hands-on guide to resilient full-stack systems.' },
+          { id: 'bk_1', sku: 'BK-301', name: 'Pragmatic Systems Architecture', category: 'Technology', price: 42, stock: 22, author: 'Elena Vance', publisher: 'TechPress', isbn: '978-0-13-468599-1', description: 'Hands-on guide to resilient full-stack systems.' },
           { id: 'bk_2', sku: 'BK-302', name: 'The Glass Observatory', category: 'Fiction', price: 24, stock: 35, author: 'Marcus Sterling', publisher: 'Northwind House', isbn: '978-1-52-476313-8', description: 'Award-winning literary mystery.' },
           { id: 'bk_3', sku: 'BK-303', name: 'Design Systems That Scale', category: 'Design', price: 38, stock: 19, author: 'Hana Kim', publisher: 'Forma Books', isbn: '978-0-59-651774-8', description: 'Patterns for reusable UI component libraries.' },
         ],

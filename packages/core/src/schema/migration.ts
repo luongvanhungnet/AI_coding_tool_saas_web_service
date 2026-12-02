@@ -8,36 +8,34 @@ export interface MigrationResult {
   warnings: string[];
 }
 
-export function migrateProject(rawInput: unknown): MigrationResult {
-  assertSafeObject(rawInput, 'project');
-  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
-    throw new Error('Invalid project payload: expected a JSON object.');
+export class UnsupportedSchemaVersionError extends Error {
+  readonly version: string;
+  constructor(version: string, reason = 'unsupported schema version') {
+    super(`Unsupported project schema version "${version}": ${reason}. Current is ${CURRENT_SCHEMA_VERSION}.`);
+    this.name = 'UnsupportedSchemaVersionError';
+    this.version = version;
   }
+}
 
-  const sanitized = stripSecrets(rawInput) as Record<string, unknown>;
-  const warnings: string[] = [];
-  const originalVersion = typeof sanitized.schemaVersion === 'string'
-    ? sanitized.schemaVersion
-    : '0.9.0';
+type Raw = Record<string, unknown>;
 
-  if (originalVersion !== CURRENT_SCHEMA_VERSION) {
-    warnings.push(`Migrated project schema from ${originalVersion} to ${CURRENT_SCHEMA_VERSION}.`);
-  }
+export interface MigrationStep {
+  from: string;
+  to: string;
+  transform: (raw: Raw, warnings: string[]) => Raw;
+}
 
-  // Upgrade legacy v0.9 fields if present
-  if (!Array.isArray(sanitized.pages) || sanitized.pages.length === 0) {
+function migrate090To100(raw: Raw): Raw {
+  if (!Array.isArray(raw.pages) || raw.pages.length === 0) {
     throw new Error('Project must contain at least one page.');
   }
-
-  if (typeof sanitized.theme === 'string') {
-    sanitized.theme = { mode: sanitized.theme === 'dark' ? 'dark' : 'light' };
+  if (typeof raw.theme === 'string') {
+    raw.theme = { mode: raw.theme === 'dark' ? 'dark' : 'light' };
   }
-
-  const normalizedPages = (sanitized.pages as Array<Record<string, unknown>>).map((page, index) => {
+  raw.pages = (raw.pages as Array<Raw>).map((page, index) => {
     const components = (page.components && typeof page.components === 'object'
       ? page.components
-      : {}) as Record<string, Record<string, unknown>>;
-
+      : {}) as Record<string, Raw>;
     for (const [compId, comp] of Object.entries(components)) {
       if (!comp.id) comp.id = compId;
       if (!comp.templateVersion) comp.templateVersion = '1.0.0';
@@ -47,7 +45,6 @@ export function migrateProject(rawInput: unknown): MigrationResult {
       if (!comp.style || typeof comp.style !== 'object') comp.style = {};
       if (!Array.isArray(comp.events)) comp.events = [];
     }
-
     return {
       ...page,
       id: typeof page.id === 'string' && page.id ? page.id : `page_${index + 1}`,
@@ -57,14 +54,47 @@ export function migrateProject(rawInput: unknown): MigrationResult {
       components,
     };
   });
+  return raw;
+}
 
-  const candidate = {
-    ...sanitized,
-    schemaVersion: CURRENT_SCHEMA_VERSION,
-    pages: normalizedPages,
-  };
+export const MIGRATION_STEPS: readonly MigrationStep[] = [
+  { from: '0.9.0', to: '1.0.0', transform: (raw) => migrate090To100(raw) },
+  { from: '1.0.0', to: '1.1.0', transform: (raw) => raw },
+];
 
-  const parsed = ProjectSchema.parse(candidate);
+function parseVersion(v: string): [number, number, number] {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(v);
+  if (!m) throw new UnsupportedSchemaVersionError(v, 'malformed version');
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+export function migrateProject(rawInput: unknown): MigrationResult {
+  assertSafeObject(rawInput, 'project');
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    throw new Error('Invalid project payload: expected a JSON object.');
+  }
+
+  // stripSecrets + structuredClone guarantee the caller's object is never mutated.
+  let working = structuredClone(stripSecrets(rawInput)) as Raw;
+  const warnings: string[] = [];
+  const originalVersion = typeof working.schemaVersion === 'string' ? working.schemaVersion : '0.9.0';
+
+  const [maj, min] = parseVersion(originalVersion);
+  const [curMaj, curMin] = parseVersion(CURRENT_SCHEMA_VERSION);
+  if (maj > curMaj) throw new UnsupportedSchemaVersionError(originalVersion, 'newer major version');
+  if (maj === curMaj && min > curMin) {
+    warnings.push(`Project schema ${originalVersion} is newer than supported ${CURRENT_SCHEMA_VERSION}; unknown fields may be dropped.`);
+  } else if (originalVersion !== CURRENT_SCHEMA_VERSION) {
+    warnings.push(`Migrated project schema from ${originalVersion} to ${CURRENT_SCHEMA_VERSION}.`);
+  }
+
+  // Steps are idempotent normalizers, so the full ordered chain is always applied;
+  // this keeps legacy-shaped payloads stamped with newer versions parsing as before.
+  for (const step of MIGRATION_STEPS) {
+    working = step.transform(working, warnings);
+  }
+
+  const parsed = ProjectSchema.parse({ ...working, schemaVersion: CURRENT_SCHEMA_VERSION });
   return {
     project: parsed,
     migratedFrom: originalVersion,

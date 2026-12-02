@@ -17,3 +17,13 @@ body,
   background: rgba(148, 163, 184, 0.35);
   border-radius: 9999px;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -38,6 +38,7 @@ function tokenizeCommand(line: string, readContinuation: () => string | undefine
         if (line[i] === '\\' && i + 1 < len) {
           const next = line[i + 1];
           if (next === 'n') buf += '\n';
+          else if (next === 'r') buf += '\r';
           else if (next === 't') buf += '\t';
           else buf += next;
           i += 2;
@@ -228,7 +229,14 @@ export function parseCommandScript(input: string): ParseResult {
 }
 
 export function formatCommandMarkdown(script: string, title = 'TemplateForge DSL'): string {
-  return '# ' + title + '\n\n```dsl\n' + script.trim() + '\n```\n';
+  const safeTitle = title.replace(/[\r\n]+/g, ' ').trim() || 'TemplateForge DSL';
+  const normalized = script.replace(/\r\n/g, '\n').trim();
+  let maxTicks = 2;
+  for (const match of normalized.matchAll(/`+/g)) {
+    if (match[0].length > maxTicks) maxTicks = match[0].length;
+  }
+  const fence = '`'.repeat(maxTicks + 1);
+  return `# ${safeTitle}\n\n${fence}dsl\n${normalized}\n${fence}\n`;
 }
 
 export function parseCommandText(input: string): ParseResult {
@@ -282,7 +290,21 @@ export function parseCommandText(input: string): ParseResult {
         case 'CREATE_STORE':
         case 'CREATE_APP': {
           if (tokens.length < 2) throw new Error(`${op} requires an app or store name.`);
-          parsedObj = { operation: 'CREATE_APP', name: tokens[1].value };
+          const cmd: Record<string, unknown> = { operation: 'CREATE_APP', name: tokens[1].value };
+          let ptr = 2;
+          while (ptr < tokens.length) {
+            const kw = tokens[ptr].value.toUpperCase();
+            if ((kw === 'DESCRIPTION' || kw === 'DESC') && tokens[ptr + 1]) {
+              cmd.description = tokens[ptr + 1].value;
+              ptr += 2;
+            } else if (kw === 'CURRENCY' && tokens[ptr + 1]) {
+              cmd.currency = tokens[ptr + 1].value;
+              ptr += 2;
+            } else {
+              throw new Error(`Unexpected clause "${tokens[ptr].value}" in ${op}.`);
+            }
+          }
+          parsedObj = cmd;
           break;
         }
         case 'USE': {
@@ -341,13 +363,24 @@ export function parseCommandText(input: string): ParseResult {
         case 'ADD_PAGE': {
           if (tokens.length < 2) throw new Error('ADD_PAGE requires a page name.');
           activePageName = tokens[1].value;
-          parsedObj = {
+          const cmd: Record<string, unknown> = {
             operation: 'ADD_PAGE',
             name: tokens[1].value,
-            ...(tokens[2] && tokens[2].value.toUpperCase() === 'ICON' && tokens[3]
-              ? { icon: tokens[3].value }
-              : {}),
           };
+          let ptr = 2;
+          while (ptr < tokens.length) {
+            const kw = tokens[ptr].value.toUpperCase();
+            if (kw === 'ICON' && tokens[ptr + 1]) {
+              cmd.icon = tokens[ptr + 1].value;
+              ptr += 2;
+            } else if (kw === 'AS' && tokens[ptr + 1]) {
+              cmd.pageId = tokens[ptr + 1].value;
+              ptr += 2;
+            } else {
+              throw new Error(`Unexpected clause "${tokens[ptr].value}" in ADD_PAGE.`);
+            }
+          }
+          parsedObj = cmd;
           break;
         }
         case 'REMOVE': {
@@ -460,8 +493,10 @@ export function parseCommandText(input: string): ParseResult {
         }
         case 'RENAME_PAGE': {
           if (tokens.length === 3) {
+            activePageName = tokens[2].value;
             parsedObj = { operation: 'RENAME_PAGE', page: tokens[1].value, newName: tokens[2].value };
           } else if (tokens.length >= 4 && tokens[2].value.toUpperCase() === 'TO') {
+            activePageName = tokens[3].value;
             parsedObj = { operation: 'RENAME_PAGE', page: tokens[1].value, newName: tokens[3].value };
           } else {
             throw new Error('RENAME_PAGE syntax: RENAME_PAGE "Old" TO "New"');
@@ -559,6 +594,9 @@ export function parseCommandText(input: string): ParseResult {
               ptr += 2;
             } else if (kw === 'GROUP_BY' && tokens[ptr + 1]) {
               binding.groupByField = tokens[ptr + 1].value;
+              ptr += 2;
+            } else if (kw === 'FILTER' && tokens[ptr + 1]) {
+              Object.assign(binding, JSON.parse(tokens[ptr + 1].value));
               ptr += 2;
             } else {
               throw new Error(`Unexpected clause "${tokens[ptr].value}" in CONNECT_DATA.`);
@@ -668,24 +706,46 @@ export function parseCommandText(input: string): ParseResult {
           break;
         }
         case 'FIELD': {
-          if (!activeCollectionId) {
-            throw new Error('FIELD must follow a COLLECTION declaration.');
-          }
           if (tokens.length < 3) {
-            throw new Error('FIELD syntax: FIELD <name> <string|number|boolean|date|select|relation>');
+            throw new Error('FIELD syntax: FIELD <name> <string|number|boolean|date|select|relation> [REQUIRED] [LABEL "<label>"] [WITH <json>]');
           }
           const fieldName = tokens[1].value;
           const fieldType = tokens[2].value as FieldType;
-          const required = tokens.slice(3).some((t) => t.value.toUpperCase() === 'REQUIRED');
+          const fieldObj: Record<string, unknown> = {
+            name: fieldName,
+            label: fieldName.charAt(0).toUpperCase() + fieldName.slice(1),
+            type: fieldType,
+          };
+          let targetCollection = activeCollectionId;
+          let ptr = 3;
+          while (ptr < tokens.length) {
+            const kw = tokens[ptr].value.toUpperCase();
+            if (kw === 'REQUIRED') {
+              fieldObj.required = true;
+              ptr += 1;
+            } else if (kw === 'LABEL' && tokens[ptr + 1]) {
+              fieldObj.label = tokens[ptr + 1].value;
+              ptr += 2;
+            } else if (kw === 'WITH' && tokens[ptr + 1]) {
+              const extra = JSON.parse(tokens[ptr + 1].value);
+              if (extra && typeof extra === 'object' && !Array.isArray(extra)) {
+                Object.assign(fieldObj, extra);
+              }
+              ptr += 2;
+            } else if (kw === 'ON' && tokens[ptr + 1]) {
+              targetCollection = tokens[ptr + 1].value;
+              ptr += 2;
+            } else {
+              throw new Error(`Unexpected clause "${tokens[ptr].value}" in FIELD.`);
+            }
+          }
+          if (!targetCollection) {
+            throw new Error('FIELD must follow a COLLECTION declaration.');
+          }
           parsedObj = {
             operation: 'ADD_FIELD',
-            collectionId: activeCollectionId,
-            field: {
-              name: fieldName,
-              label: fieldName.charAt(0).toUpperCase() + fieldName.slice(1),
-              type: fieldType,
-              required,
-            },
+            collectionId: targetCollection,
+            field: fieldObj,
           };
           break;
         }

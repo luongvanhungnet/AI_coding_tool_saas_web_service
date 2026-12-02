@@ -3,26 +3,31 @@ import os from 'node:os';
 import path from 'node:path';
 import { defineConfig } from '@playwright/test';
 
-function findExistingChromium(): string | undefined {
-  const pwRoot = path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright');
-  if (fs.existsSync(pwRoot)) {
-    const dirs = fs
-      .readdirSync(pwRoot)
-      .filter((d) => d.startsWith('chromium-'))
-      .sort()
-      .reverse();
-    for (const dir of dirs) {
-      const candidate = path.join(pwRoot, dir, 'chrome-win64', 'chrome.exe');
-      if (fs.existsSync(candidate)) return candidate;
-      const alt = path.join(pwRoot, dir, 'chrome-win', 'chrome.exe');
-      if (fs.existsSync(alt)) return alt;
-    }
-  }
-  return undefined;
-}
+const home = os.homedir();
 
-const executablePath = findExistingChromium();
-const msEdgePath = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+/** Browser candidates in priority order; first existing path wins. */
+const BROWSER_CANDIDATES = [
+  process.env.PLAYWRIGHT_BROWSER_PATH,
+  // Ubuntu server: user-local Edge (extracted .deb, no root required)
+  path.join(home, '.local/edge/opt/microsoft/msedge/msedge'),
+  // System-wide installs
+  '/opt/microsoft/msedge/msedge',
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+];
+
+const executablePath = BROWSER_CANDIDATES.find((p) => p && fs.existsSync(p));
+
+/** Shared libs extracted without root (see .local/edge-libs); empty if absent. */
+const localLibDir = path.join(home, '.local/edge-libs/usr/lib/x86_64-linux-gnu');
+/** Root-less fontconfig + fonts; Chromium aborts (Skia FATAL) when no fonts are configured. */
+const localFontConf = path.join(home, '.local/edge-fonts/fonts.conf');
+const launchEnv = fs.existsSync(localLibDir)
+  ? {
+      ...(process.env as Record<string, string>),
+      LD_LIBRARY_PATH: [localLibDir, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
+      ...(fs.existsSync(localFontConf) ? { FONTCONFIG_FILE: localFontConf } : {}),
+    }
+  : undefined;
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -33,11 +38,10 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:5173',
     headless: true,
-    launchOptions: executablePath
-      ? { executablePath }
-      : fs.existsSync(msEdgePath)
-        ? { executablePath: msEdgePath }
-        : {},
+    launchOptions: {
+      ...(executablePath ? { executablePath } : {}),
+      ...(launchEnv ? { env: launchEnv } : {}),
+    },
     acceptDownloads: true,
   },
   webServer: {

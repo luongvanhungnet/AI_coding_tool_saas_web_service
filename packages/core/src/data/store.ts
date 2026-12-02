@@ -465,11 +465,12 @@ function coerceField(
   }
 }
 
-export function parseCsvText(input: string): string[][] {
+export function parseCsvText(input: string, options: { strict?: boolean } = {}): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
   let inQuotes = false;
+  let quoteClosed = false;
 
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i];
@@ -480,31 +481,39 @@ export function parseCsvText(input: string): string[][] {
           i += 1;
         } else {
           inQuotes = false;
+          quoteClosed = true;
         }
       } else {
         cell += ch;
       }
+    } else if (options.strict && quoteClosed && ch !== ',' && ch !== '\r' && ch !== '\n') {
+      throw new Error('Unexpected character after a closing CSV quote.');
     } else if (ch === '"') {
+      if (options.strict && cell) throw new Error('Unexpected quote inside an unquoted CSV field.');
       inQuotes = true;
     } else if (ch === ',') {
       row.push(cell);
       cell = '';
+      quoteClosed = false;
     } else if (ch === '\r') {
       if (input[i + 1] === '\n') i += 1;
       row.push(cell);
       rows.push(row);
       row = [];
       cell = '';
+      quoteClosed = false;
     } else if (ch === '\n') {
       row.push(cell);
       rows.push(row);
       row = [];
       cell = '';
+      quoteClosed = false;
     } else {
       cell += ch;
     }
   }
-  if (cell.length > 0 || row.length > 0) {
+  if (options.strict && inQuotes) throw new Error('Unclosed CSV quote.');
+  if (cell.length > 0 || row.length > 0 || (options.strict && quoteClosed)) {
     row.push(cell);
     rows.push(row);
   }

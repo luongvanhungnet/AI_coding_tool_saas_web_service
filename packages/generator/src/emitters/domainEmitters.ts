@@ -2,12 +2,25 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
   'data.table': `({ node, runtime }) => {
     const col = runtime.project.collections.find((c) => c.id === String(node.dataBinding?.collectionId || node.props.collectionId || '')) ?? runtime.project.collections[0];
     if (!col) return null;
-    const rows = runtime.getRecords(col.id);
+    const allRows = runtime.getRecords(col.id);
+    const pageSize = Math.max(1, Number(node.props.pageSize ?? 10));
+    const totalPages = Math.max(1, Math.ceil(allRows.length / pageSize));
+    const safePage = Math.min(runtime.getPageIndex(col.id), totalPages);
+    const rows = allRows.slice((safePage - 1) * pageSize, safePage * pageSize);
     const fields = col.fields.filter((f) => f.name !== 'id');
     const sort = runtime.getSort(col.id);
     return (
       <div style={{ backgroundColor: runtime.project.theme.surfaceColor, borderRadius: \`\${runtime.project.theme.borderRadius}px\`, ...node.style }} className="border border-slate-200/70 rounded-xl overflow-hidden shadow-sm">
-        <div className="px-4 py-3 font-semibold text-sm border-b border-slate-200/50">{String(node.props.title || col.name)} ({rows.length})</div>
+        <div className="px-4 py-3 flex items-center justify-between border-b border-slate-200/50">
+          <div className="font-semibold text-sm">{String(node.props.title || col.name)} ({allRows.length})</div>
+          {totalPages > 1 && (
+            <div className="flex items-center gap-1 text-xs">
+              <button type="button" disabled={safePage <= 1} onClick={() => runtime.setPageIndex(col.id, safePage - 1)} className="px-2 py-1 rounded border disabled:opacity-40">Prev</button>
+              <span>{safePage}/{totalPages}</span>
+              <button type="button" disabled={safePage >= totalPages} onClick={() => runtime.setPageIndex(col.id, safePage + 1)} className="px-2 py-1 rounded border disabled:opacity-40">Next</button>
+            </div>
+          )}
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-500/5 text-xs uppercase opacity-75">
@@ -46,10 +59,24 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
     if (!col) return null;
     const rows = runtime.getRecords(col.id);
     const tf = String(node.props.titleField || col.fields[1]?.name || 'id');
+    const sf = String(node.props.subtitleField || '');
+    const vf = String(node.props.valueField || '');
     return (
-      <div style={{ backgroundColor: runtime.project.theme.surfaceColor }} className="border border-slate-200/70 rounded-xl p-4 flex flex-col gap-2">
+      <div style={{ backgroundColor: runtime.project.theme.surfaceColor, ...node.style }} className="border border-slate-200/70 rounded-xl p-4 flex flex-col gap-2">
         <div className="font-semibold text-sm">{String(node.props.title || col.name)}</div>
-        {rows.map((r) => <div key={String(r.id)} className="py-1.5 border-b border-slate-200/30 text-sm">{String(r[tf] ?? r.id)}</div>)}
+        {rows.map((r) => (
+          <div key={String(r.id)} className="py-1.5 border-b border-slate-200/30 flex items-center justify-between gap-3 text-sm">
+            <div className="min-w-0">
+              <div className="font-medium truncate">{String(r[tf] ?? r.name ?? r.title ?? r.id)}</div>
+              {sf && r[sf] !== undefined && <div className="text-xs opacity-60 truncate">{String(r[sf])}</div>}
+            </div>
+            {vf && r[vf] !== undefined && (
+              <div className="font-semibold whitespace-nowrap">
+                {typeof r[vf] === 'number' && /amount|price|income|cost/i.test(vf) ? formatCurrency(Number(r[vf])) : String(r[vf])}
+              </div>
+            )}
+          </div>
+        ))}
       </div>
     );
   }`,
@@ -129,12 +156,17 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
   }`,
   'data.pagination': `({ node, runtime }) => {
     const colId = String(node.dataBinding?.collectionId || node.props.collectionId || runtime.project.collections[0]?.id || '');
-    const p = runtime.getPageIndex(colId);
+    const total = colId ? runtime.getRecords(colId).length : 0;
+    const pageSize = Math.max(1, Number(node.props.pageSize ?? 10));
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const p = Math.min(runtime.getPageIndex(colId), totalPages);
     return (
-      <div className="flex items-center gap-2 text-xs">
-        <button type="button" onClick={() => runtime.setPageIndex(colId, Math.max(1, p - 1))} className="px-2 py-1 rounded border">Prev</button>
-        <span>Page {p}</span>
-        <button type="button" onClick={() => runtime.setPageIndex(colId, p + 1)} className="px-2 py-1 rounded border">Next</button>
+      <div style={node.style} className="flex items-center justify-between gap-2 text-xs">
+        <span>Page {p} of {totalPages} ({total} records)</span>
+        <div className="flex items-center gap-1.5">
+          <button type="button" disabled={p <= 1} onClick={() => runtime.setPageIndex(colId, Math.max(1, p - 1))} className="px-2 py-1 rounded border disabled:opacity-40">Prev</button>
+          <button type="button" disabled={p >= totalPages} onClick={() => runtime.setPageIndex(colId, Math.min(totalPages, p + 1))} className="px-2 py-1 rounded border disabled:opacity-40">Next</button>
+        </div>
       </div>
     );
   }`,
@@ -187,8 +219,11 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
     );
   }`,
   'business.dashboard': `({ node, children }) => (
-    <section className="flex flex-col gap-4 w-full">
-      <h2 className="text-xl font-bold">{String(node.props.title || 'Overview')}</h2>
+    <section style={node.style} className="flex flex-col gap-4 w-full">
+      <div>
+        <h2 className="text-xl font-bold">{String(node.props.title || 'Overview')}</h2>
+        {Boolean(node.props.subtitle) && <p className="text-xs opacity-65">{String(node.props.subtitle)}</p>}
+      </div>
       {children}
     </section>
   )`,
@@ -198,7 +233,7 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
     const agg = (node.dataBinding?.aggregation || node.props.aggregation || 'sum') as 'sum' | 'avg' | 'count' | 'min' | 'max';
     const val = colId ? runtime.aggregate(colId, field, agg) : 0;
     const fmt = String(node.props.format || 'currency');
-    const display = fmt === 'integer' ? String(Math.round(val)) : fmt === 'number' ? val.toFixed(2) : formatCurrency(val);
+    const display = fmt === 'integer' ? String(Math.round(val)) : fmt === 'percent' ? \`\${val.toFixed(1)}%\` : fmt === 'number' ? val.toFixed(2) : formatCurrency(val);
     return (
       <div style={{ backgroundColor: runtime.project.theme.surfaceColor, borderRadius: \`\${runtime.project.theme.borderRadius}px\`, ...node.style }} className="border border-slate-200/70 rounded-xl p-4 shadow-sm flex items-center justify-between">
         <div>
@@ -268,16 +303,19 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
   }`,
   'business.inventory_list': `({ node, runtime }) => {
     const colId = String(node.dataBinding?.collectionId || node.props.collectionId || 'products');
+    const threshold = Number(node.props.lowStockThreshold ?? 5);
     const rows = runtime.getRecords(colId);
     return (
-      <div style={{ backgroundColor: runtime.project.theme.surfaceColor }} className="border border-slate-200/70 rounded-xl p-4 flex flex-col gap-2">
+      <div style={{ backgroundColor: runtime.project.theme.surfaceColor, ...node.style }} className="border border-slate-200/70 rounded-xl p-4 flex flex-col gap-2">
         <div className="font-semibold text-sm">{String(node.props.title || 'Inventory')}</div>
         {rows.map((item) => {
-          const qty = Number(item.quantity ?? 0);
+          const qty = Number(item.quantity ?? item.stock ?? 0);
+          const low = qty <= threshold;
           return (
-            <div key={String(item.id)} className="py-2 border-b border-slate-200/30 flex items-center justify-between">
+            <div key={String(item.id)} className="py-2 border-b border-slate-200/30 flex items-center justify-between gap-2">
               <div><div className="text-sm font-medium">{String(item.name || item.title)}</div><div className="text-xs opacity-65">{formatCurrency(Number(item.price || 0))}</div></div>
               <div className="flex items-center gap-2">
+                {low && <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">Low Stock</span>}
                 <button type="button" onClick={() => runtime.updateRecord(colId, String(item.id), { quantity: Math.max(0, qty - 1) })} className="w-7 h-7 rounded border">-</button>
                 <span className="w-8 text-center font-semibold text-sm">{qty}</span>
                 <button type="button" onClick={() => runtime.updateRecord(colId, String(item.id), { quantity: qty + 1 })} className="w-7 h-7 rounded border">+</button>
@@ -350,12 +388,12 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
   )`,
   'chart.line': `({ node, runtime }) => {
     const colId = String(node.dataBinding?.collectionId || node.props.collectionId || runtime.project.collections[0]?.id || '');
-    const data = colId ? runtime.groupAggregate(colId, String(node.props.groupByField || 'date'), String(node.props.valueField || 'amount')) : [];
+    const data = colId ? runtime.groupAggregate(colId, String(node.dataBinding?.groupByField || node.props.groupByField || 'date'), String(node.dataBinding?.field || node.props.valueField || 'amount')) : [];
     const maxVal = Math.max(1, ...data.map((d) => d.value));
     const pts = data.map((d, i) => ({ x: data.length === 1 ? 210 : 28 + (i / (data.length - 1)) * 364, y: 152 - (d.value / maxVal) * 124, label: d.label }));
     const pathD = pts.map((p, i) => \`\${i === 0 ? 'M' : 'L'} \${p.x} \${p.y}\`).join(' ');
     return (
-      <div style={{ backgroundColor: runtime.project.theme.surfaceColor, borderRadius: \`\${runtime.project.theme.borderRadius}px\` }} className="border border-slate-200/70 rounded-xl p-4 shadow-sm">
+      <div style={{ backgroundColor: runtime.project.theme.surfaceColor, borderRadius: \`\${runtime.project.theme.borderRadius}px\`, ...node.style }} className="border border-slate-200/70 rounded-xl p-4 shadow-sm">
         <div className="text-sm font-semibold mb-2">{String(node.props.title || 'Trend')}</div>
         <svg viewBox="0 0 420 180" className="w-full h-44">{pathD && <path d={pathD} fill="none" stroke={runtime.project.theme.primaryColor} strokeWidth={3} />}{pts.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={4} fill={runtime.project.theme.primaryColor} />)}</svg>
       </div>
@@ -364,10 +402,10 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
   'chart.bar': `({ node, runtime }) => {
     const colors = ['#2563EB', '#0EA5E9', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6'];
     const colId = String(node.dataBinding?.collectionId || node.props.collectionId || runtime.project.collections[0]?.id || '');
-    const data = colId ? runtime.groupAggregate(colId, String(node.props.groupByField || 'category'), String(node.props.valueField || 'amount')) : [];
+    const data = colId ? runtime.groupAggregate(colId, String(node.dataBinding?.groupByField || node.props.groupByField || 'category'), String(node.dataBinding?.field || node.props.valueField || 'amount')) : [];
     const maxVal = Math.max(1, ...data.map((d) => d.value));
     return (
-      <div style={{ backgroundColor: runtime.project.theme.surfaceColor, borderRadius: \`\${runtime.project.theme.borderRadius}px\` }} className="border border-slate-200/70 rounded-xl p-4 shadow-sm flex flex-col gap-2.5">
+      <div style={{ backgroundColor: runtime.project.theme.surfaceColor, borderRadius: \`\${runtime.project.theme.borderRadius}px\`, ...node.style }} className="border border-slate-200/70 rounded-xl p-4 shadow-sm flex flex-col gap-2.5">
         <div className="text-sm font-semibold">{String(node.props.title || 'Bar Chart')}</div>
         {data.map((d, idx) => (
           <div key={d.label} className="flex flex-col gap-1">
@@ -381,12 +419,12 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
   'chart.pie': `({ node, runtime }) => {
     const colors = ['#2563EB', '#0EA5E9', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6'];
     const colId = String(node.dataBinding?.collectionId || node.props.collectionId || runtime.project.collections[0]?.id || '');
-    const data = colId ? runtime.groupAggregate(colId, String(node.props.groupByField || 'category'), String(node.props.valueField || 'amount')) : [];
+    const data = colId ? runtime.groupAggregate(colId, String(node.dataBinding?.groupByField || node.props.groupByField || 'category'), String(node.dataBinding?.field || node.props.valueField || 'amount')) : [];
     const total = data.reduce((s, d) => s + Math.max(0, d.value), 0);
     const circ = 2 * Math.PI * 52;
     let cum = 0;
     return (
-      <div style={{ backgroundColor: runtime.project.theme.surfaceColor, borderRadius: \`\${runtime.project.theme.borderRadius}px\` }} className="border border-slate-200/70 rounded-xl p-4 shadow-sm flex flex-col gap-3">
+      <div style={{ backgroundColor: runtime.project.theme.surfaceColor, borderRadius: \`\${runtime.project.theme.borderRadius}px\`, ...node.style }} className="border border-slate-200/70 rounded-xl p-4 shadow-sm flex flex-col gap-3">
         <div className="text-sm font-semibold">{String(node.props.title || 'Pie Chart')}</div>
         <div className="flex flex-wrap items-center gap-5">
           <svg width="140" height="140" viewBox="0 0 140 140">{total > 0 && data.map((d, i) => { const f = Math.max(0, d.value) / total; const seg = f * circ; const off = -cum * circ; cum += f; return <circle key={d.label} cx="70" cy="70" r={52} fill="none" stroke={colors[i % colors.length]} strokeWidth="24" strokeDasharray={\`\${seg} \${circ - seg}\`} strokeDashoffset={off} transform="rotate(-90 70 70)" />; })}</svg>
@@ -399,11 +437,14 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
   }`,
   'chart.stats_card': `({ node, runtime }) => {
     const colId = String(node.dataBinding?.collectionId || node.props.collectionId || runtime.project.collections[0]?.id || '');
-    const val = colId ? runtime.aggregate(colId, String(node.props.field || 'amount'), (node.props.aggregation as any) || 'avg') : 0;
+    const field = String(node.dataBinding?.field || node.props.field || 'amount');
+    const agg = (node.dataBinding?.aggregation || node.props.aggregation || 'avg') as 'sum' | 'avg' | 'count' | 'min' | 'max';
+    const val = colId ? runtime.aggregate(colId, field, agg) : 0;
+    const formatted = node.props.format === 'integer' ? String(Math.round(val)) : node.props.format === 'number' ? val.toFixed(2) : formatCurrency(val);
     return (
-      <div style={{ backgroundColor: runtime.project.theme.surfaceColor }} className="border border-slate-200/70 rounded-xl p-4">
+      <div style={{ backgroundColor: runtime.project.theme.surfaceColor, ...node.style }} className="border border-slate-200/70 rounded-xl p-4">
         <div className="text-xs opacity-70">{String(node.props.title || 'Stat')}</div>
-        <div className="text-2xl font-bold mt-1" style={{ color: runtime.project.theme.primaryColor }}>{formatCurrency(val)}</div>
+        <div className="text-2xl font-bold mt-1" style={{ color: runtime.project.theme.primaryColor }}>{formatted}</div>
       </div>
     );
   }`,
@@ -426,7 +467,7 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
     const ref = React.useRef<HTMLInputElement>(null);
     return (
       <>
-        <input ref={ref} type="file" className="hidden" onChange={(e) => e.target.files?.[0] && runtime.showNotification(\`Selected \${e.target.files[0].name}\`, 'info')} />
+        <input ref={ref} type="file" accept={String(node.props.accept || '.csv,.json')} className="hidden" onChange={(e) => e.target.files?.[0] && runtime.showNotification(\`Selected \${e.target.files[0].name}\`, 'info')} />
         <button type="button" onClick={() => ref.current?.click()} className="px-3.5 py-2 rounded-lg border text-sm font-medium w-fit">{String(node.props.label || 'Choose File')}</button>
       </>
     );
@@ -453,10 +494,11 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
     const demoEmail = String(node.props.demoEmail || 'demo@example.com');
     const demoPassword = String(node.props.demoPassword || 'Demo1234!');
     const demoName = String(node.props.demoName || 'Demo User');
+    const demoRole = String(node.props.demoRole || 'user');
     const redirectPage = String(node.props.redirectPage || '');
     React.useEffect(() => {
-      if (enableDemo) void runtime.ensureDemoUser({ name: demoName, email: demoEmail, password: demoPassword, role: 'user' });
-    }, [enableDemo, demoName, demoEmail, demoPassword]);
+      if (enableDemo) void runtime.ensureDemoUser({ name: demoName, email: demoEmail, password: demoPassword, role: demoRole });
+    }, [enableDemo, demoName, demoEmail, demoPassword, demoRole]);
     if (runtime.currentUser) {
       return (
         <div style={{ backgroundColor: runtime.project.theme.surfaceColor }} className="border border-slate-200/70 rounded-xl p-5 max-w-md w-full mx-auto flex flex-col gap-3">
@@ -496,7 +538,10 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
     };
     return (
       <form onSubmit={onSubmit} data-auth-mode={mode} onInvalidCapture={errors.onInvalid} style={{ backgroundColor: runtime.project.theme.surfaceColor }} className="border border-slate-200/70 rounded-xl p-5 max-w-md w-full mx-auto flex flex-col gap-3 shadow-sm">
-        <h3 className="font-bold text-base">{mode === 'register' ? 'Create Account' : String(node.props.title || 'Sign In')}</h3>
+        <div>
+          <h3 className="font-bold text-base">{mode === 'register' ? 'Create Account' : String(node.props.title || 'Sign In')}</h3>
+          {Boolean(node.props.subtitle) && <p className="text-xs opacity-70">{String(node.props.subtitle)}</p>}
+        </div>
 
         {mode === 'register' && <><input {...errors.input('name')} type="text" required placeholder="Full name" value={name} onChange={(e) => { setName(e.target.value); errors.clearField('name'); }} className="px-3 py-2 rounded-lg border text-sm bg-transparent" />{errors.notice('name')}</>}
         <input {...errors.input('email')} type="email" autoComplete="email" required placeholder="Email address" value={email} onChange={(e) => { setEmail(e.target.value); errors.clearField('email'); }} className="px-3 py-2 rounded-lg border text-sm bg-transparent" />{errors.notice('email')}
@@ -699,6 +744,8 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
     const cats = ['All', ...Array.from(new Set(prods.map((p) => String(p.category || 'General'))))];
     const list = prods.filter((p) => (cat === 'All' || String(p.category || 'General') === cat) && (!q.trim() || String(p.name || '').toLowerCase().includes(q.toLowerCase())));
     const detailPage = String(node.props.detailPage || '');
+    const cols = Math.max(1, Math.min(4, Number(node.props.columns ?? 3)));
+    const gridCls = cols === 1 ? 'grid-cols-1' : cols === 2 ? 'grid-cols-1 md:grid-cols-2' : cols === 4 ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3';
     const signature = JSON.stringify(list.map(product => product.id));
     const visiblePosition = position.signature === signature ? position.index : 0;
     const goTo = (index: number, behavior: ScrollBehavior = 'auto') => {
@@ -742,7 +789,7 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
           <input type="search" placeholder="Search products..." value={q} onChange={(e) => setQ(e.target.value)} className="px-3 py-1.5 rounded-lg border text-xs bg-transparent" />
         </div>
         <div className="flex flex-wrap gap-1.5">{cats.map((c) => <button key={c} type="button" onClick={() => setCat(c)} style={cat === c ? { backgroundColor: runtime.project.theme.primaryColor, color: '#fff' } : undefined} className="px-3 py-1 rounded-full border text-xs">{c}</button>)}</div>
-        <div key={cinematic ? signature : undefined} ref={rail} className={cinematic ? 'tf-product-rail' : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'}
+        <div key={cinematic ? signature : undefined} ref={rail} className={cinematic ? 'tf-product-rail' : 'grid gap-4 ' + gridCls}
           role={cinematic ? 'region' : undefined} aria-label={cinematic ? 'Product carousel' : undefined}
           tabIndex={cinematic ? 0 : undefined} onScroll={cinematic ? syncPosition : undefined}
           onKeyDown={cinematic ? event => {
@@ -877,8 +924,12 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
     const p = prods.find((x) => String(x.id) === runtime.selectedProductId) ?? prods[0];
     if (!p) return null;
     const pid = String(p.id);
+    const catalogPage = String(node.props.catalogPage || '');
     return (
       <div style={{ backgroundColor: runtime.project.theme.surfaceColor }} className="tf-commerce-panel border border-slate-200/70 rounded-xl p-6 flex flex-col gap-3">
+        {catalogPage && (
+          <button type="button" onClick={() => runtime.navigate(catalogPage)} className="text-xs underline opacity-75 hover:opacity-100 w-fit">← Back to Storefront</button>
+        )}
         {runtime.project.presentation === 'cinematic' && runtime.project.demoPack === 'books' && <div className="tf-book-cover" aria-hidden="true"><span>{String(p.name || p.title)}</span></div>}
         <h2 className="text-2xl font-bold">{String(p.name || p.title)}</h2>
         <div className="text-xl font-bold" style={{ color: runtime.project.theme.primaryColor }}>{formatCurrency(Number(p.price || 0))}</div>
@@ -893,11 +944,20 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
   }`,
   'ecom.cart_panel': `({ node, runtime }) => {
     const [code, setCode] = React.useState('');
-    const t = runtime.getCartTotals();
+    const t = runtime.getCartTotals({
+      taxRate: Number(node.props.taxRatePercent ?? 8) / 100,
+      shippingFee: Number(node.props.shippingFee ?? 10),
+      freeShippingMin: Number(node.props.freeShippingMin ?? 100),
+    });
     return (
       <div style={{ backgroundColor: runtime.project.theme.surfaceColor }} className="tf-commerce-panel border border-slate-200/70 rounded-xl p-5 flex flex-col gap-3">
         <h3 className="font-bold text-base">{String(node.props.title || 'Cart')} ({t.itemCount})</h3>
-        {runtime.cart.length === 0 ? <div className="text-xs opacity-70">Cart is empty.</div> : (
+        {runtime.cart.length === 0 ? (
+          <div className="text-xs opacity-70 flex flex-col items-start gap-2">
+            <span>Cart is empty.</span>
+            {Boolean(node.props.shopPage) && <button type="button" onClick={() => runtime.navigate(String(node.props.shopPage))} style={{ backgroundColor: runtime.project.theme.primaryColor, color: '#fff' }} className="px-3.5 py-1.5 rounded-lg font-medium">Browse Products</button>}
+          </div>
+        ) : (
           <>
             {runtime.cart.map((i) => (
               <div key={i.productId} className="flex justify-between items-center py-2 border-b border-slate-500/15 text-sm">
@@ -935,13 +995,16 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
     const [submitting, setSubmitting] = React.useState(false);
     const paymentMethod = codOnly ? 'Cash on Delivery' : selectedPayment;
     const [ord, setOrd] = React.useState<Record<string, unknown> | null>(null);
-    const t = runtime.getCartTotals();
+    const taxRate = Number(node.props.taxRatePercent ?? 8) / 100;
+    const shippingFee = Number(node.props.shippingFee ?? 10);
+    const freeShippingMin = Number(node.props.freeShippingMin ?? 100);
+    const t = runtime.getCartTotals({ taxRate, shippingFee, freeShippingMin });
     const submit = async (e: React.FormEvent) => {
       e.preventDefault();
       if (submitting) return;
       setSubmitting(true);
       orderKey.current ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
-      const res = await runtime.placeOrder({ customerName: name, customerEmail: email, shippingAddress: addr, paymentMethod, idempotencyKey: orderKey.current })
+      const res = await runtime.placeOrder({ customerName: name, customerEmail: email, shippingAddress: addr, paymentMethod, taxRate, shippingFee, freeShippingMin, idempotencyKey: orderKey.current })
         .catch(() => ({ ok: false, order: undefined, paymentUrl: undefined, error: 'Checkout unavailable. Please retry.' }));
       setSubmitting(false);
       if (!res.ok) { runtime.showNotification(res.error || 'Error', 'error'); return; }
@@ -957,7 +1020,12 @@ export const DOMAIN_SNIPPETS: Record<string, string> = {
     return (
       <div style={{ backgroundColor: runtime.project.theme.surfaceColor }} className="tf-commerce-panel border border-slate-200/70 rounded-xl p-5 flex flex-col gap-3">
         <h3 className="font-bold text-base">{String(node.props.title || 'Checkout')}</h3>
-        {ord && <div className="p-3 rounded bg-emerald-500/15 text-emerald-700 text-xs font-semibold">Order Confirmed: {String(ord.orderNumber)} ({formatCurrency(Number(ord.total || 0))})</div>}
+        {ord && (
+          <div className="p-3 rounded bg-emerald-500/15 text-emerald-700 text-xs font-semibold flex flex-col gap-1">
+            <div>Order Confirmed: {String(ord.orderNumber)} ({formatCurrency(Number(ord.total || 0))})</div>
+            {Boolean(node.props.ordersPage) && <button type="button" onClick={() => runtime.navigate(String(node.props.ordersPage))} className="text-left underline">View Order History →</button>}
+          </div>
+        )}
         <form onSubmit={submit} className="flex flex-col gap-2.5 text-xs">
           <input type="text" required placeholder="Full Name" value={name} onChange={(e) => setName(e.target.value)} className="px-3 py-2 rounded border text-sm bg-transparent" />
           <input type="email" required placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} className="px-3 py-2 rounded border text-sm bg-transparent" />

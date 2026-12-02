@@ -183,3 +183,30 @@ export interface TemplateDefinition<TRendered = unknown> {
     children?: TRendered;
   }) => TRendered;
 }
+
+export interface TemplateLockEntry {
+  version: string;
+  category: TemplateCategory;
+  requires: string[];
+  dependencies: string[];
+}
+
+export interface TemplateLockFile {
+  lockfileVersion: 1;
+  projectId: string;
+  generatedAt: string;
+  templates: Record<string, TemplateLockEntry>;
+}
+
+export interface TemplateLockVersionMismatch {
+  id: string;
+  expected: string;
+  actual: string;
+}
+
+export interface TemplateLockVerificationResult {
+  valid: boolean;
+  missing: string[];
+  versionMismatches: TemplateLockVersionMismatch[];
+  warnings: string[];
+}

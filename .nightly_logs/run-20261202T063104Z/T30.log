@@ -1,0 +1,25 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Running the T30 verification gates (`vitest`, `typecheck`, `build`, and full `npm test`); waiting for completion.
+Completed **T30 — Server body size limits, CORS allowlist & AI history pagination bounds** on branch `release2`.
+
+### Files Changed
+- [db.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/server/src/db.ts): Added `DEFAULT_AI_HISTORY_LIMIT` (`20`), `MIN_AI_HISTORY_LIMIT` (`1`), `MAX_AI_HISTORY_LIMIT` (`100`), `clampAiHistoryPagination()`, and updated `StudioDatabase.listAiHistory(limit, offset)` to clamp `limit` (`1..100`, default `20`) and `offset` (`>= 0`) with deterministic `ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`.
+- [app.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/server/src/app.ts):
+  - Enforced explicit `DEFAULT_BODY_LIMIT_BYTES` (`1024 * 1024`, 1 MiB) on Fastify (configurable via `ServerOptions.bodyLimit`).
+  - Added strict CORS origin normalization and allowlisting (`normalizeAllowedOrigin()`, `isOriginAllowed()`, `DEFAULT_ALLOWED_ORIGIN_PATTERNS`, optional `ServerOptions.allowedOrigins` and `CORS_ALLOWED_ORIGINS` env support; ignores wildcards `*` and rejects `null`/spoofed/path origins).
+  - Registered `@fastify/cors` with callback origin resolution plus an `onRequest` guard rejecting disallowed origins cleanly with HTTP `403`, `Vary: Origin`, and no `Access-Control-Allow-Origin` header (blocking both preflight `OPTIONS` and regular/mutating requests).
+  - Updated `GET /api/ai/history` to clamp `limit` and `offset` query params via `clampAiHistoryPagination()` and return `{ totals, items, pagination: { limit, offset, maxLimit } }`.
+  - Added `redactApiKey()` to prevent raw API keys or `Bearer` tokens from leaking into `/api/ai/test` responses or persisted `/api/ai/history` error messages.
+- [server.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/server/tests/server.test.ts): Added Fastify `inject()` regression tests covering HTTP `413` on >1 MiB JSON payloads, strict CORS allowlisting (Studio dev/preview origins, preflight, disallowed/spoofed/null origins, blocked state-mutating `PUT`, custom `allowedOrigins` ignoring `*`), clamped `limit`/`offset` pagination bounds in both `StudioDatabase.listAiHistory()` and `GET /api/ai/history`, and API key non-exposure/redaction.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md): Marked `T30` as `[x]` in the Master Index and task heading.
+
+### Verification Results
+- `npx vitest run apps/server/tests/server.test.ts`: **26 passed (26)** (exit `0`)
+- `npm run typecheck`: all 6 workspaces passed (exit `0`)
+- `npm run build`: all 6 workspaces built cleanly (exit `0`)
+- `npm test`: **17 test files passed, 252 tests passed (252)** (exit `0`)
+
+### Commits
+- `90f04d7`: `feat(server): enforce 1MB bodyLimit, strict CORS allowlist, and AI history pagination bounds (T30)`
+- `bcbc308`: `docs: mark T30 done`

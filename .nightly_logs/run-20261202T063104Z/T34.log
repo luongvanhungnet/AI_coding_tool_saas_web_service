@@ -1,0 +1,30 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+I've implemented the PBKDF2 constant-time verification and session expiration/revocation changes and confirmed the 55 targeted Vitest tests pass. Now running `npm run typecheck && npm run build` across the workspace.
+Typecheck and build succeeded across all workspaces (including the Vite studio bundle). Now running the full `npm test` suite.
+Completed **T34 — Auth companion PBKDF2 constant-time verify & session revocation** on branch `release2`.
+
+### Files Changed
+- [localAuth.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/auth/localAuth.ts):
+  - Added strict hex decoding and PBKDF2 password verification (`hashPasswordPbkdf2`, `verifyPasswordPbkdf2`, `constantTimeEqualBytes`, `constantTimeEqualHex`) using Node `crypto.timingSafeEqual` on equal-length 32-byte buffers (with a Vite/browser-safe constant-time byte comparison fallback).
+  - Implemented explicit session tokens with `expiresAt` (`DEFAULT_LOCAL_AUTH_SESSION_TTL_MS`, configurable `sessionTtlMs` and `now` clock), automatic expiry rejection on load/read/verify, and persisted session revocation (`logout()`, `revokeSession()`, `verifySessionToken()` returning `401` on expired or revoked tokens and blocking storage replay).
+- [companion.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/auth/companion.ts):
+  - Added `AUTH_COMPANION_SENSITIVE_PROFILE_KEYS`, `sanitizeAuthUserProfile()` (ensuring password hashes and session secrets are never returned in user profile payloads), and `resolveAuthCompanionErrorField()`.
+- [authCompanionTemplate.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/authCompanionTemplate.ts):
+  - Updated `resolveField()` so session expiration/revocation/unauthorized notices route to form-level alerts and invalid credential messages consistently map to the password field.
+- [core.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/core.test.ts):
+  - Added 3 unit tests covering `crypto.timingSafeEqual` equal-length buffer PBKDF2 verification, malformed/unequal-length hash rejection, explicit `expiresAt` expiration, logout revocation & replay blocking, and user profile sanitization.
+- [storeSecurity.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/storeSecurity.test.ts):
+  - Added 2 unit/integration tests covering emitted `server/security.mjs` constant-time password verification, expired session rejection (token `exp` and SQLite `expires_at`), logout token revocation (`401` on `/api/auth/me` and protected endpoints), invalid password `401` handling, `AuthCompanion.tsx` session-error routing, and clean user profile payloads free of hashes/secrets.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md):
+  - Marked `T34` as `[x]` in the Master Index table and task heading with commit `fc36b72`.
+
+### Verification Results
+- `npx vitest run packages/core/tests/core.test.ts packages/generator/tests/storeSecurity.test.ts`: **2 test files passed, 55/55 tests passed** (`48` core + `7` storeSecurity).
+- `npm run typecheck`: exited `0` across all 6 workspaces (`core`, `templates`, `generator`, `server`, `build-agent`, `studio`).
+- `npm run build`: exited `0` across all 6 workspaces (including Vite browser bundle for `apps/studio`).
+- `npm test`: **17/17 test files passed, 263/263 tests passed**.
+
+### Commits
+- `fc36b72` — `feat(auth): harden PBKDF2 timingSafeEqual verification, session expiry, and logout revocation (T34)`
+- `031917e` — `docs: mark T34 done`

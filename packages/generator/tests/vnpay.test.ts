@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createProjectFromCompleteTemplate } from '@templateforge/templates';
 import { generateFullStackBundle } from '../src/index.js';
@@ -95,6 +96,7 @@ async function startGeneratedServer(
   const childEnv: Record<string, string | undefined> = { ...process.env };
   delete childEnv.VNPAY_TMN_CODE;
   delete childEnv.VNPAY_HASH_SECRET;
+  delete childEnv.VNP_HASH_SECRET;
   delete childEnv.VNPAY_PAYMENT_URL;
   delete childEnv.VNPAY_RETURN_URL;
   for (const [k, v] of Object.entries(envOverrides)) {
@@ -109,6 +111,11 @@ async function startGeneratedServer(
     env: childEnv as NodeJS.ProcessEnv,
     stdio: 'pipe',
   });
+
+  const stdoutChunks: string[] = [];
+  const stderrChunks: string[] = [];
+  serverProc.stdout?.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
+  serverProc.stderr?.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
 
   const baseUrl = `http://127.0.0.1:${port}`;
   let ready = false;
@@ -134,6 +141,7 @@ async function startGeneratedServer(
     baseUrl,
     port,
     tempAppDir,
+    getLogs: () => `${stdoutChunks.join('')}\n${stderrChunks.join('')}`,
     stop: async () => {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, 1000);
@@ -681,6 +689,492 @@ describe('VNPay 2.1.0 sandbox-ready checkout', () => {
       expect(fs.existsSync(path.join(tempAppDir, 'dist', 'index.html'))).toBe(true);
     } finally {
       fs.rmSync(tempAppDir, { recursive: true, force: true });
+    }
+  }, 45000);
+
+  it('prevents stock and flash-sale quota double-restoration under simultaneous Promise.all admin cancel + VNPay fail IPN, and rejects conflicting return & terminal-state moves', async () => {
+    const vndFiles = generateFullStackBundle(createVndStoreProject());
+    const srv = await startGeneratedServer(vndFiles, {
+      VNPAY_TMN_CODE: VNPAY_TMN,
+      VNPAY_HASH_SECRET: VNPAY_SECRET,
+      VNPAY_PAYMENT_URL: VNPAY_GATEWAY,
+      VNPAY_RETURN_URL: 'http://127.0.0.1:4000/api/payments/vnpay/return',
+    });
+
+    try {
+      const loginData = (await (await fetch(`${srv.baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@store.com', password: 'Admin1234!' }),
+      })).json()) as any;
+      expect(loginData.ok).toBe(true);
+      const adminToken = loginData.token as string;
+
+      // Create an active flash sale on cl_1 (initial stock 5, quota 4)
+      const now = Date.now();
+      const saleCreate = (await (await fetch(`${srv.baseUrl}/api/admin/flash-sales`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({
+          title: 'VNPay Race Sale',
+          productId: 'cl_1',
+          discountType: 'fixed',
+          discountValue: 50000,
+          startsAt: new Date(now - 60_000).toISOString(),
+          endsAt: new Date(now + 3_600_000).toISOString(),
+          quotaTotal: 4,
+        }),
+      })).json()) as any;
+      expect(saleCreate.ok).toBe(true);
+      const saleId = saleCreate.sale.id as string;
+
+      // Run 3 independent race rounds to exercise both interleavings reliably
+      for (let round = 0; round < 3; round += 1) {
+        const chk = (await (await fetch(`${srv.baseUrl}/api/checkout`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customerName: `Race Buyer ${round}`,
+            customerEmail: `race${round}@example.com`,
+            shippingAddress: '100 Nguyen Trai, HCMC',
+            paymentMethod: 'VNPay',
+            items: [{ productId: 'cl_1', quantity: 2, flashSaleId: saleId }],
+          }),
+        })).json()) as any;
+        expect(chk.ok).toBe(true);
+        expect(chk.order.status).toBe('Pending');
+
+        // Confirm stock deducted 5 -> 3 and quota used 0 -> 2
+        expect(((await (await fetch(`${srv.baseUrl}/api/products/cl_1`)).json()) as any).product.stock).toBe(3);
+        expect(((await (await fetch(`${srv.baseUrl}/api/admin/flash-sales/${saleId}`, {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        })).json()) as any).sale.quotaUsed).toBe(2);
+
+        const failQuery = buildSignedQuery(
+          {
+            vnp_TmnCode: VNPAY_TMN,
+            vnp_Amount: String(chk.payment.amountVnp),
+            vnp_ResponseCode: '24',
+            vnp_TransactionNo: `1499000${round}`,
+            vnp_TransactionStatus: '02',
+            vnp_TxnRef: chk.payment.txnRef,
+          },
+          VNPAY_SECRET,
+        );
+
+        // Race simultaneous admin cancel + duplicate VNPay fail IPNs via Promise.all
+        const [adminCancelRes, ipnFail1Res, ipnFail2Res] = await Promise.all([
+          fetch(`${srv.baseUrl}/api/admin/orders/${chk.order.id}/status`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+            body: JSON.stringify({ status: 'Cancelled' }),
+          }).then(async (r) => ({ status: r.status, body: (await r.json()) as any })),
+          fetch(`${srv.baseUrl}/api/payments/vnpay/ipn?${failQuery}`).then(async (r) => ({
+            status: r.status,
+            body: (await r.json()) as any,
+          })),
+          fetch(`${srv.baseUrl}/api/payments/vnpay/ipn?${failQuery}`).then(async (r) => ({
+            status: r.status,
+            body: (await r.json()) as any,
+          })),
+        ]);
+
+        // Exactly ONE winner across admin cancel and the two fail IPNs
+        const adminWon = adminCancelRes.status === 200;
+        const ipnWins = [ipnFail1Res, ipnFail2Res].filter((r) => r.body.RspCode === '00').length;
+        expect((adminWon ? 1 : 0) + ipnWins).toBe(1);
+        if (!adminWon) {
+          expect(adminCancelRes.status).toBe(409);
+          expect(adminCancelRes.body.code).toBe('INVALID_ORDER_TRANSITION');
+        }
+
+        // Invariant: product stock is restored to EXACTLY original 5 (never 7 or 9) and flash-sale quota to 0
+        const afterProd = (await (await fetch(`${srv.baseUrl}/api/products/cl_1`)).json()) as any;
+        expect(afterProd.product.stock).toBe(5);
+        const afterSale = (await (await fetch(`${srv.baseUrl}/api/admin/flash-sales/${saleId}`, {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        })).json()) as any;
+        expect(afterSale.sale.quotaUsed).toBe(0);
+
+        // Conflicting signed return URL claiming Paid (00/00) for an already Cancelled order returns 409 INVALID_ORDER_TRANSITION without mutating
+        const conflictingReturnQuery = buildSignedQuery(
+          {
+            vnp_TmnCode: VNPAY_TMN,
+            vnp_Amount: String(chk.payment.amountVnp),
+            vnp_ResponseCode: '00',
+            vnp_TransactionNo: `1499999${round}`,
+            vnp_TransactionStatus: '00',
+            vnp_TxnRef: chk.payment.txnRef,
+          },
+          VNPAY_SECRET,
+        );
+        const conflictReturnRes = await fetch(
+          `${srv.baseUrl}/api/payments/vnpay/return?${conflictingReturnQuery}`,
+          { headers: { Accept: 'application/json' } },
+        );
+        expect(conflictReturnRes.status).toBe(409);
+        const conflictReturnBody = (await conflictReturnRes.json()) as any;
+        expect(conflictReturnBody.code).toBe('INVALID_ORDER_TRANSITION');
+        expect(conflictReturnBody.mutated).toBe(false);
+      }
+
+      // Verify Paid -> Shipped -> Delivered -> Cancelled is rejected with 409 INVALID_ORDER_TRANSITION and preserves stock
+      const paidChk = (await (await fetch(`${srv.baseUrl}/api/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Delivered Buyer',
+          customerEmail: 'delivered@example.com',
+          shippingAddress: '10 Dong Khoi, HCMC',
+          paymentMethod: 'VNPay',
+          items: [{ productId: 'cl_1', quantity: 1 }],
+        }),
+      })).json()) as any;
+      expect(paidChk.ok).toBe(true);
+
+      const paidIpnQuery = buildSignedQuery(
+        {
+          vnp_TmnCode: VNPAY_TMN,
+          vnp_Amount: String(paidChk.payment.amountVnp),
+          vnp_ResponseCode: '00',
+          vnp_TransactionNo: '14998888',
+          vnp_TransactionStatus: '00',
+          vnp_TxnRef: paidChk.payment.txnRef,
+        },
+        VNPAY_SECRET,
+      );
+      expect(((await (await fetch(`${srv.baseUrl}/api/payments/vnpay/ipn?${paidIpnQuery}`)).json()) as any).RspCode).toBe('00');
+
+      const shipRes = await fetch(`${srv.baseUrl}/api/admin/orders/${paidChk.order.id}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ status: 'Shipped' }),
+      });
+      expect(shipRes.status).toBe(200);
+
+      const deliverRes = await fetch(`${srv.baseUrl}/api/admin/orders/${paidChk.order.id}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ status: 'Delivered' }),
+      });
+      expect(deliverRes.status).toBe(200);
+
+      const cancelDelivered = await fetch(`${srv.baseUrl}/api/admin/orders/${paidChk.order.id}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ status: 'Cancelled' }),
+      });
+      expect(cancelDelivered.status).toBe(409);
+      expect(((await cancelDelivered.json()) as any).code).toBe('INVALID_ORDER_TRANSITION');
+      expect(((await (await fetch(`${srv.baseUrl}/api/products/cl_1`)).json()) as any).product.stock).toBe(4);
+
+      // Verify expiry sweep expires pending VNPay order, restores stock & quota once, and blocks late Paid IPN
+      // Note: paidChk (Delivered) consumed 1 unit of flash-sale quota on cl_1, so quotaUsed starts at 1
+      const expChk = (await (await fetch(`${srv.baseUrl}/api/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Expired Buyer',
+          customerEmail: 'expired@example.com',
+          shippingAddress: '20 Pasteur, HCMC',
+          paymentMethod: 'VNPay',
+          items: [{ productId: 'cl_1', quantity: 2, flashSaleId: saleId }],
+        }),
+      })).json()) as any;
+      expect(expChk.ok).toBe(true);
+      expect(((await (await fetch(`${srv.baseUrl}/api/products/cl_1`)).json()) as any).product.stock).toBe(2);
+      expect(((await (await fetch(`${srv.baseUrl}/api/admin/flash-sales/${saleId}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      })).json()) as any).sale.quotaUsed).toBe(3);
+
+      const futureIso = new Date(Date.now() + 20 * 60 * 1000).toISOString();
+      const [sweep1, sweep2] = await Promise.all([
+        fetch(`${srv.baseUrl}/api/admin/orders/expire`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+          body: JSON.stringify({ now: futureIso }),
+        }).then((r) => r.json() as Promise<any>),
+        fetch(`${srv.baseUrl}/api/admin/orders/expire`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+          body: JSON.stringify({ now: futureIso }),
+        }).then((r) => r.json() as Promise<any>),
+      ]);
+      expect(sweep1.expiredCount + sweep2.expiredCount).toBe(1);
+      expect(((await (await fetch(`${srv.baseUrl}/api/products/cl_1`)).json()) as any).product.stock).toBe(4);
+      expect(((await (await fetch(`${srv.baseUrl}/api/admin/flash-sales/${saleId}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      })).json()) as any).sale.quotaUsed).toBe(1);
+
+      // Late Paid IPN after expiry sweep must NOT revive Expired order
+      const latePaidAfterExpire = buildSignedQuery(
+        {
+          vnp_TmnCode: VNPAY_TMN,
+          vnp_Amount: String(expChk.payment.amountVnp),
+          vnp_ResponseCode: '00',
+          vnp_TransactionNo: '14997777',
+          vnp_TransactionStatus: '00',
+          vnp_TxnRef: expChk.payment.txnRef,
+        },
+        VNPAY_SECRET,
+      );
+      const latePaidRes = (await (
+        await fetch(`${srv.baseUrl}/api/payments/vnpay/ipn?${latePaidAfterExpire}`)
+      ).json()) as any;
+      expect(latePaidRes.RspCode).toBe('02');
+      expect(((await (await fetch(`${srv.baseUrl}/api/products/cl_1`)).json()) as any).product.stock).toBe(4);
+    } finally {
+      await srv.stop();
+    }
+  }, 45000);
+
+  it('enforces constant-time HMAC-SHA512 verification, vnp_Amount checks, IPN replay guards, and VNP_HASH_SECRET hygiene', async () => {
+    const vndFiles = generateFullStackBundle(createVndStoreProject());
+    const vnpayModuleSource = vndFiles['server/vnpay.mjs'];
+    expect(vnpayModuleSource).toContain('crypto.timingSafeEqual');
+
+    // 1. Direct unit tests on generated server/vnpay.mjs helpers (no mocking of crypto or validation)
+    const unitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-vnpay-unit-'));
+    let vnpayMod: any;
+    try {
+      fs.writeFileSync(path.join(unitDir, 'vnpay.mjs'), vnpayModuleSource, 'utf8');
+      fs.writeFileSync(
+        path.join(unitDir, 'sales.mjs'),
+        'export const INVALID_ORDER_TRANSITION_CODE = "INVALID_ORDER_TRANSITION"; export function validateOrderTransition() { return { ok: true }; }\n',
+        'utf8',
+      );
+      const vnpayModUrl = pathToFileURL(path.join(unitDir, 'vnpay.mjs')).href;
+      vnpayMod = await import(/* @vite-ignore */ vnpayModUrl);
+
+      const baseParams = {
+        vnp_TmnCode: VNPAY_TMN,
+        vnp_Amount: '54000000',
+        vnp_ResponseCode: '00',
+        vnp_TransactionStatus: '00',
+        vnp_TxnRef: 'ORD-UNIT-01',
+      };
+      const validHash = signVnpayFixture(baseParams, VNPAY_SECRET);
+
+      // Valid lowercase and uppercase SHA-512 signatures verify
+      expect(vnpayMod.verifyVnpaySignature({ ...baseParams, vnp_SecureHash: validHash }, VNPAY_SECRET)).toBe(true);
+      expect(
+        vnpayMod.verifyVnpaySignature({ ...baseParams, vnp_SecureHash: validHash.toUpperCase() }, VNPAY_SECRET),
+      ).toBe(true);
+      expect(
+        vnpayMod.verifyVnpaySignature(
+          { ...baseParams, vnp_SecureHashType: 'SHA512', vnp_SecureHash: validHash },
+          VNPAY_SECRET,
+        ),
+      ).toBe(true);
+
+      // Rejects tampered hash, wrong secret, algorithm downgrade, duplicate params, and empty signed payload
+      const tamperedHash = (validHash[0] === 'a' ? 'b' : 'a') + validHash.slice(1);
+      expect(vnpayMod.verifyVnpaySignature({ ...baseParams, vnp_SecureHash: tamperedHash }, VNPAY_SECRET)).toBe(false);
+      expect(vnpayMod.verifyVnpaySignature({ ...baseParams, vnp_SecureHash: validHash }, 'wrong-secret-key')).toBe(false);
+      expect(
+        vnpayMod.verifyVnpaySignature(
+          { ...baseParams, vnp_SecureHashType: 'MD5', vnp_SecureHash: validHash },
+          VNPAY_SECRET,
+        ),
+      ).toBe(false);
+      expect(
+        vnpayMod.verifyVnpaySignature(
+          { ...baseParams, vnp_SecureHashType: 'SHA256', vnp_SecureHash: validHash },
+          VNPAY_SECRET,
+        ),
+      ).toBe(false);
+      expect(
+        vnpayMod.verifyVnpaySignature(
+          { ...baseParams, vnp_Amount: ['54000000', '100'], vnp_SecureHash: validHash },
+          VNPAY_SECRET,
+        ),
+      ).toBe(false);
+      const emptySignHash = crypto.createHmac('sha512', VNPAY_SECRET).update(Buffer.from('', 'utf8')).digest('hex');
+      expect(vnpayMod.verifyVnpaySignature({ vnp_SecureHash: emptySignHash }, VNPAY_SECRET)).toBe(false);
+
+      // Strict vnp_Amount validation against order.totalMinor * 100 and payment.amount_vnp
+      expect(vnpayMod.resolveExpectedVnpayAmount({ amount_vnp: 54000000 }, { totalMinor: 540000 })).toBe(54000000);
+      expect(vnpayMod.resolveExpectedVnpayAmount({ amount_vnp: 54000000 }, { totalMinor: 539999 })).toBeNull();
+      expect(vnpayMod.validateVnpayAmount('54000000', 54000000)).toBe(true);
+      for (const invalid of ['540000', '54000001', '054000000', '54000000.0', '-54000000', '0', '5.4e7', '', 'abc']) {
+        expect(vnpayMod.validateVnpayAmount(invalid, 54000000)).toBe(false);
+      }
+
+      // Supports VNP_HASH_SECRET alias in readVnpayConfig
+      const cfgFromAlias = vnpayMod.readVnpayConfig(
+        {
+          VNPAY_TMN_CODE: VNPAY_TMN,
+          VNP_HASH_SECRET: VNPAY_SECRET,
+          VNPAY_PAYMENT_URL: VNPAY_GATEWAY,
+          VNPAY_RETURN_URL: 'http://127.0.0.1:4000/api/payments/vnpay/return',
+        },
+        { theme: { currency: 'VND', locale: 'vi-VN' } },
+      );
+      expect(cfgFromAlias.enabled).toBe(true);
+      expect(cfgFromAlias.hashSecret).toBe(VNPAY_SECRET);
+    } finally {
+      fs.rmSync(unitDir, { recursive: true, force: true });
+    }
+
+    // 2. Live-server integration tests using VNP_HASH_SECRET env var
+    const aliasSecret = 'vnp-alias-super-secret-value-2026-xyz';
+    const srv = await startGeneratedServer(vndFiles, {
+      VNPAY_TMN_CODE: VNPAY_TMN,
+      VNP_HASH_SECRET: aliasSecret,
+      VNPAY_PAYMENT_URL: VNPAY_GATEWAY,
+      VNPAY_RETURN_URL: 'http://127.0.0.1:4000/api/payments/vnpay/return',
+    });
+
+    const observedResponses: string[] = [];
+    const fetchTextAndJson = async (url: string, init?: RequestInit) => {
+      const res = await fetch(url, init);
+      const text = await res.text();
+      observedResponses.push(text);
+      return { status: res.status, text, json: JSON.parse(text) as any };
+    };
+
+    try {
+      // Order A: 1x cl_1 (250000 + 8% tax = 270000 VND -> 27000000 vnp_Amount)
+      const chkA = await fetchTextAndJson(`${srv.baseUrl}/api/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Replay Guard A',
+          customerEmail: 'guarda@example.com',
+          shippingAddress: '1 Le Loi, HCMC',
+          paymentMethod: 'VNPay',
+          items: [{ productId: 'cl_1', quantity: 1 }],
+        }),
+      });
+      expect(chkA.status).toBe(200);
+      expect(chkA.json.payment.amountVnd).toBe(270000);
+      expect(chkA.json.payment.amountVnp).toBe(27000000);
+      const txnRefA = String(chkA.json.payment.txnRef);
+
+      // Order B: 1x cl_1 (for cross-order vnp_TransactionNo replay test)
+      const chkB = await fetchTextAndJson(`${srv.baseUrl}/api/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Replay Guard B',
+          customerEmail: 'guardb@example.com',
+          shippingAddress: '2 Le Loi, HCMC',
+          paymentMethod: 'VNPay',
+          items: [{ productId: 'cl_1', quantity: 1 }],
+        }),
+      });
+      expect(chkB.status).toBe(200);
+      const txnRefB = String(chkB.json.payment.txnRef);
+
+      // Tampered hash & algorithm downgrade return RspCode '97'
+      const validParamsA = {
+        vnp_TmnCode: VNPAY_TMN,
+        vnp_Amount: '27000000',
+        vnp_CurrCode: 'VND',
+        vnp_ResponseCode: '00',
+        vnp_TransactionNo: '14880001',
+        vnp_TransactionStatus: '00',
+        vnp_TxnRef: txnRefA,
+      };
+      const validQueryA = buildSignedQuery(validParamsA, aliasSecret);
+      const tamperedHashQuery = validQueryA.replace(/vnp_SecureHash=([0-9a-f]+)/i, (_, h) => {
+        const flipped = (h[0] === '0' ? '1' : '0') + h.slice(1);
+        return `vnp_SecureHash=${flipped}`;
+      });
+      expect((await fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${tamperedHashQuery}`)).json.RspCode).toBe('97');
+
+      const downgradeQuery = `${validQueryA}&vnp_SecureHashType=MD5`;
+      expect((await fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${downgradeQuery}`)).json.RspCode).toBe('97');
+
+      // Duplicate query parameter attack returns RspCode '97'
+      const dupParamQuery = `${validQueryA}&vnp_Amount=100`;
+      expect((await fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${dupParamQuery}`)).json.RspCode).toBe('97');
+
+      // Amount mismatches (missing *100, off-by-one, leading zero, wrong currency) return RspCode '04'
+      for (const badAmount of ['270000', '27000001', '027000000', '0']) {
+        const badAmtQuery = buildSignedQuery(
+          { ...validParamsA, vnp_Amount: badAmount },
+          aliasSecret,
+        );
+        expect((await fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${badAmtQuery}`)).json.RspCode).toBe('04');
+      }
+      const badCurrQuery = buildSignedQuery(
+        { ...validParamsA, vnp_CurrCode: 'USD' },
+        aliasSecret,
+      );
+      expect((await fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${badCurrQuery}`)).json.RspCode).toBe('04');
+
+      // Exact replay of ambiguous Pending IPN (07/07) is blocked by replay guard ('02') without blocking later valid Paid IPN
+      const ambQueryA = buildSignedQuery(
+        {
+          vnp_TmnCode: VNPAY_TMN,
+          vnp_Amount: '27000000',
+          vnp_ResponseCode: '07',
+          vnp_TransactionNo: '14880000',
+          vnp_TransactionStatus: '07',
+          vnp_TxnRef: txnRefA,
+        },
+        aliasSecret,
+      );
+      expect((await fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${ambQueryA}`)).json.RspCode).toBe('00');
+      expect((await fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${ambQueryA}`)).json.RspCode).toBe('02');
+
+      // Concurrent Paid IPN callbacks for Order A: exactly 1 succeeds ('00'), remaining 2 return '02' idempotently
+      const concurrentIpn = await Promise.all([
+        fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${validQueryA}`),
+        fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${validQueryA}`),
+        fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${validQueryA}`),
+      ]);
+      const rspCodes = concurrentIpn.map((r) => r.json.RspCode).sort();
+      expect(rspCodes).toEqual(['00', '02', '02']);
+
+      // Sequential replay after confirmation also returns '02'
+      expect((await fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${validQueryA}`)).json.RspCode).toBe('02');
+
+      // Cross-order vnp_TransactionNo replay attack against Pending Order B is blocked with '02'
+      const crossOrderReplayQuery = buildSignedQuery(
+        {
+          vnp_TmnCode: VNPAY_TMN,
+          vnp_Amount: '27000000',
+          vnp_ResponseCode: '00',
+          vnp_TransactionNo: '14880001',
+          vnp_TransactionStatus: '00',
+          vnp_TxnRef: txnRefB,
+        },
+        aliasSecret,
+      );
+      const crossReplayRes = await fetchTextAndJson(
+        `${srv.baseUrl}/api/payments/vnpay/ipn?${crossOrderReplayQuery}`,
+      );
+      expect(crossReplayRes.json.RspCode).toBe('02');
+
+      // Order B must still be Pending and can settle with its own unique vnp_TransactionNo
+      const statusBBefore = await fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/status/${encodeURIComponent(txnRefB)}`);
+      expect(statusBBefore.json.payment.status).toBe('Pending');
+
+      const legitQueryB = buildSignedQuery(
+        {
+          vnp_TmnCode: VNPAY_TMN,
+          vnp_Amount: '27000000',
+          vnp_ResponseCode: '00',
+          vnp_TransactionNo: '14880002',
+          vnp_TransactionStatus: '00',
+          vnp_TxnRef: txnRefB,
+        },
+        aliasSecret,
+      );
+      expect((await fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/ipn?${legitQueryB}`)).json.RspCode).toBe('00');
+      const statusBAfter = await fetchTextAndJson(`${srv.baseUrl}/api/payments/vnpay/status/${encodeURIComponent(txnRefB)}`);
+      expect(statusBAfter.json.payment.status).toBe('Paid');
+
+      // Invariant: VNP_HASH_SECRET is never echoed in any HTTP response or logged to stdout/stderr
+      for (const body of observedResponses) {
+        expect(body).not.toContain(aliasSecret);
+      }
+      const logs = srv.getLogs();
+      expect(logs).not.toContain(aliasSecret);
+    } finally {
+      await srv.stop();
     }
   }, 45000);
 });

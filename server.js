@@ -1226,7 +1226,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`\n🚀 DeepSeek 2D Game Coding Agent Studio running at http://localhost:${PORT}`);
+  console.log(`\n🚀 DeepSeek 2D Game Coding Agent Studio running at http://localhost:${server.address().port}`);
   console.log(`   • DeepSeek Base URL : ${DEEPSEEK_BASE_URL}`);
   console.log(`   • Default Model     : ${DEFAULT_MODEL}`);
   console.log(`   • API Key Loaded    : ${DEEPSEEK_API_KEY ? "Yes (.env)" : "Missing!"}\n`);

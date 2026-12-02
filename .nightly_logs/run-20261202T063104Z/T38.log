@@ -1,0 +1,25 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+Implemented the `projectId` sanitization, collision guard, and scoped `resetPreviewStore` logic in [previewNamespace.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/utils/previewNamespace.ts) and wired it into [StoreManagementPanel.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/components/StoreManagementPanel.tsx). All 12 tests in [storage.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/tests/storage.test.ts) passed; waiting for workspace typecheck to finish before running build and test suites.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Typecheck passed across all 6 workspaces. Running `npm run build && npm test` now.
+Completed **T38 — Preview namespace isolation & store reset collision guard** on branch `release2` (`dd2c184`, marked done in `372c5a9`).
+
+### Files Changed
+- [previewNamespace.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/utils/previewNamespace.ts):
+  - Added `sanitizeProjectId()` preserving canonical alphanumeric-bounded IDs verbatim for `tf_preview_<projectId>` backward compatibility while normalizing empty/non-string IDs to `default-project` and stripping/hashing invalid, traversal (`../`), oversized, or reserved-prefix-spoofing IDs (`tf_preview_`, `tf_data_`, `tf_cart_`, `tf_auth_`, `tf_studio_`, `studio_design_`) with FNV-1a disambiguators to prevent collisions.
+  - Hardened `previewNamespace()` (domain-separated hash for empty IDs + defensive collections handling) and added `designNamespace()`, `getPreviewStoreKeys()`, `isKeyOwnedByPreviewProject()`, and scoped `resetPreviewStore()`.
+  - Guarded stale-revision cleanup using exact structural key ownership parsing so resetting `shop` never affects `shop_b`, `shop2`, `shop_<hashA>`, spoofed IDs, design-mode keys, or Studio metadata.
+- [StoreManagementPanel.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/components/StoreManagementPanel.tsx):
+  - Replaced raw ``studio_design_${project.id}`` with `designNamespace(project.id)`.
+  - Added `handleResetPreviewStore` using `resetPreviewStore(project)` wired to `data-testid="store-reset-preview-btn"`.
+- [storage.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/tests/storage.test.ts):
+  - Added 3 unit tests (12 total) covering `sanitizeProjectId` / prefix-spoofing / empty-ID normalization, real `DataEngine` + `CommerceEngine` + `LocalAuthEngine` multi-project isolation, and scoped `resetPreviewStore` behavior (including prefix-sharing IDs, hash-lookalike IDs, non-enumerable storage adapters, and `includeStaleRevisions: false`).
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md):
+  - Marked `T38` as `[x]` in the Master Index table and task heading (`commit dd2c184, 12 storage / 293 total`).
+
+### Verification Results
+- `npx vitest run apps/studio/tests/storage.test.ts` — **PASS** (`12/12` tests passed; verified failing before implementation)
+- `npm run typecheck` — **PASS** (all 6 workspaces exited `0`)
+- `npm run build` — **PASS** (all 6 workspaces built cleanly; `StoreManagementPanel` chunk `20.11 kB`)
+- `npm test` — **PASS** (`18/18` test files, `293/293` tests passed)
+- `npm run test:e2e` — Environment blocked: headless Chromium cannot launch on this host due to missing system shared library `libatk-1.0.so.0` (`exitCode=127`).

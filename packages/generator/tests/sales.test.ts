@@ -443,4 +443,310 @@ describe('packages/generator — flash sales module, checkout transaction, and U
       fs.rmSync(tempAppDir, { recursive: true, force: true });
     }
   }, 45000);
+
+  it('enforces ALLOWED_ORDER_TRANSITIONS, expiry sweeps, and atomic restocked_at stock/quota reconciliation in standalone server/sales.mjs', async () => {
+    const project = createProjectFromCompleteTemplate('project.clothing_store', 'Lifecycle Unit Test');
+    const files = generateFullStackBundle(project);
+    expect(files['backend/database/migrations/003_order_lifecycle.sql']).toContain('restocked_at');
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-lifecycle-unit-'));
+    const db = new DatabaseSync(':memory:');
+    try {
+      const salesPath = path.join(tempDir, 'sales.mjs');
+      fs.writeFileSync(salesPath, files['server/sales.mjs'], 'utf8');
+      const mod = await import(pathToFileURL(salesPath).href);
+
+      // 1. Canonical transition table matches T13 spec exactly
+      expect(mod.ALLOWED_ORDER_TRANSITIONS).toEqual({
+        pending: ['paid', 'processing', 'cancelled', 'expired'],
+        paid: ['processing', 'shipped', 'refunded'],
+        processing: ['shipped', 'cancelled'],
+        shipped: ['delivered', 'refunded'],
+        delivered: [],
+        cancelled: [],
+        expired: [],
+        refunded: [],
+      });
+
+      // Verify legal vs illegal transitions
+      expect(mod.validateOrderTransition('pending', 'paid').ok).toBe(true);
+      expect(mod.validateOrderTransition('pending', 'processing').ok).toBe(true);
+      expect(mod.validateOrderTransition('pending', 'cancelled').ok).toBe(true);
+      expect(mod.validateOrderTransition('pending', 'expired').ok).toBe(true);
+      expect(mod.validateOrderTransition('pending', 'shipped')).toMatchObject({
+        ok: false,
+        status: 409,
+        code: 'INVALID_ORDER_TRANSITION',
+      });
+      expect(mod.validateOrderTransition('paid', 'cancelled')).toMatchObject({
+        ok: false,
+        status: 409,
+        code: 'INVALID_ORDER_TRANSITION',
+      });
+      expect(mod.validateOrderTransition('delivered', 'cancelled')).toMatchObject({
+        ok: false,
+        status: 409,
+        code: 'INVALID_ORDER_TRANSITION',
+      });
+      expect(mod.validateOrderTransition('cancelled', 'paid')).toMatchObject({
+        ok: false,
+        status: 409,
+        code: 'INVALID_ORDER_TRANSITION',
+      });
+      expect(mod.validateOrderTransition('expired', 'processing')).toMatchObject({
+        ok: false,
+        status: 409,
+        code: 'INVALID_ORDER_TRANSITION',
+      });
+      expect(mod.validateOrderTransition('refunded', 'delivered')).toMatchObject({
+        ok: false,
+        status: 409,
+        code: 'INVALID_ORDER_TRANSITION',
+      });
+
+      // 2. Atomic restock + expiry sweep in SQLite
+      let nowMs = Date.parse('2026-11-10T11:00:00.000Z');
+      const products = new Map<string, Record<string, any>>([
+        ['p1', { id: 'p1', name: 'Parka', price: 120, stock: 10 }],
+      ]);
+      const orders = new Map<string, Record<string, any>>();
+
+      const service = mod.createSalesService({
+        db,
+        getProduct: (id: string) => products.get(String(id)) ?? null,
+        listProducts: () => Array.from(products.values()),
+        upsertProduct: (id: string, payload: Record<string, any>) => products.set(String(id), payload),
+        getOrder: (id: string) => orders.get(String(id)) ?? null,
+        upsertOrder: (id: string, payload: Record<string, any>) => orders.set(String(id), payload),
+        now: () => nowMs,
+      });
+
+      const sale = service.createSale({
+        title: 'Parka Drop',
+        productId: 'p1',
+        discountType: 'percent',
+        discountValue: 20,
+        startsAt: '2026-11-10T10:00:00.000Z',
+        endsAt: '2026-11-10T14:00:00.000Z',
+        quotaTotal: 5,
+      });
+      expect(sale.ok).toBe(true);
+
+      // Simulate checkout of 3 units with flash sale quota + 15m expiry
+      products.set('p1', { ...products.get('p1')!, stock: 7 });
+      service.consumeQuotaInTx({
+        orderId: 'ord_exp_1',
+        saleId: sale.sale.id,
+        productId: 'p1',
+        quantity: 3,
+        allocationStatus: 'pending',
+        nowMs,
+      });
+      orders.set('ord_exp_1', { id: 'ord_exp_1', status: 'Pending' });
+      service.registerOrderLifecycleInTx({
+        orderId: 'ord_exp_1',
+        status: 'Pending',
+        paymentMethod: 'VNPay',
+        itemsSnapshot: [{ productId: 'p1', quantity: 3, stockField: 'stock' }],
+        expiresAt: new Date(nowMs + 15 * 60 * 1000).toISOString(),
+        nowMs,
+      });
+
+      // Before expiry: sweep does nothing
+      const earlySweep = service.sweepExpiredOrders({ nowMs: nowMs + 5 * 60 * 1000 });
+      expect(earlySweep.expiredIds).toEqual([]);
+      expect(products.get('p1')!.stock).toBe(7);
+      expect(service.getSaleById(sale.sale.id).quotaUsed).toBe(3);
+
+      // After expiry: sweep transitions pending -> expired and restores stock & quota once
+      const sweepRes = service.sweepExpiredOrders({ nowMs: nowMs + 16 * 60 * 1000 });
+      expect(sweepRes.expiredIds).toEqual(['ord_exp_1']);
+      expect(sweepRes.restockedIds).toEqual(['ord_exp_1']);
+      expect(products.get('p1')!.stock).toBe(10);
+      expect(service.getSaleById(sale.sale.id).quotaUsed).toBe(0);
+      expect(orders.get('ord_exp_1')!.status).toBe('Expired');
+      expect(service.getOrderLifecycle('ord_exp_1').restockedAt).toBeTruthy();
+
+      // Repeated restock or sweep cannot double-restore stock or move out of Expired
+      const secondSweep = service.sweepExpiredOrders({ nowMs: nowMs + 20 * 60 * 1000 });
+      expect(secondSweep.expiredIds).toEqual([]);
+      const illegalCancel = service.transitionOrderStatus({ orderId: 'ord_exp_1', toStatus: 'Cancelled' });
+      expect(illegalCancel).toMatchObject({ ok: false, status: 409, code: 'INVALID_ORDER_TRANSITION' });
+      const secondRestock = service.restockOrderInTx('ord_exp_1');
+      expect(secondRestock.restocked).toBe(false);
+      expect(products.get('p1')!.stock).toBe(10);
+      expect(service.getSaleById(sale.sale.id).quotaUsed).toBe(0);
+    } finally {
+      db.close();
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces order transition 409 INVALID_ORDER_TRANSITION (including delivered -> cancelled) and parallel cancel idempotency over HTTP', async () => {
+    const project = createProjectFromCompleteTemplate('project.clothing_store', 'Lifecycle HTTP Store');
+    const files = generateFullStackBundle(project);
+    const tempAppDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-lifecycle-http-'));
+    let serverProc: ReturnType<typeof spawn> | null = null;
+    try {
+      for (const [rel, content] of Object.entries(files)) {
+        const dest = path.join(tempAppDir, rel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, content, 'utf8');
+      }
+      const distDir = path.join(tempAppDir, 'dist');
+      fs.mkdirSync(distDir, { recursive: true });
+      fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html><body>OK</body></html>', 'utf8');
+      const rootNodeModules = path.resolve(process.cwd(), 'node_modules');
+      fs.symlinkSync(rootNodeModules, path.join(tempAppDir, 'node_modules'), 'junction');
+
+      const port = await new Promise<number>((resolve, reject) => {
+        const srv = net.createServer();
+        srv.listen(0, '127.0.0.1', () => {
+          const addr = srv.address();
+          const p = typeof addr === 'object' && addr ? addr.port : 0;
+          srv.close(() => resolve(p));
+        });
+        srv.on('error', reject);
+      });
+
+      serverProc = spawn(process.execPath, ['server/index.mjs'], {
+        cwd: tempAppDir,
+        env: { ...process.env, PORT: String(port), HOST: '127.0.0.1' },
+        stdio: 'pipe',
+      });
+
+      const baseUrl = `http://127.0.0.1:${port}`;
+      let ready = false;
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        try {
+          const r = await fetch(`${baseUrl}/api/health`);
+          if (r.ok) { ready = true; break; }
+        } catch {
+          // wait
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(ready).toBe(true);
+
+      const adminLogin = (await (await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@store.com', password: 'Admin1234!' }),
+      })).json()) as any;
+      const adminToken = adminLogin.token as string;
+
+      // Create an active flash sale on cl_1 (initial stock 12, quota 4)
+      const now = Date.now();
+      const saleRes = (await (await fetch(`${baseUrl}/api/admin/flash-sales`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({
+          title: 'Race Coat Drop',
+          productId: 'cl_1',
+          discountType: 'percent',
+          discountValue: 20,
+          startsAt: new Date(now - 60_000).toISOString(),
+          endsAt: new Date(now + 3_600_000).toISOString(),
+          quotaTotal: 4,
+        }),
+      })).json()) as any;
+      const saleId = saleRes.sale.id as string;
+
+      // 1. Order A: walk full lifecycle pending -> paid -> shipped -> delivered, then reject delivered -> cancelled with 409 INVALID_ORDER_TRANSITION
+      const orderARes = (await (await fetch(`${baseUrl}/api/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Alice Lifecycle',
+          customerEmail: 'alice.life@example.com',
+          shippingAddress: '10 Main St',
+          paymentMethod: 'Cash on Delivery',
+          items: [{ productId: 'cl_1', quantity: 2, flashSaleId: saleId }],
+        }),
+      })).json()) as any;
+      expect(orderARes.ok).toBe(true);
+      const orderAId = orderARes.order.id as string;
+
+      const patchStatus = async (orderId: string, status: string) => {
+        const res = await fetch(`${baseUrl}/api/admin/orders/${orderId}/status`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+          body: JSON.stringify({ status }),
+        });
+        return { status: res.status, body: (await res.json()) as any };
+      };
+
+      // Illegal direct jump pending -> shipped is rejected with 409 INVALID_ORDER_TRANSITION
+      const illegalSkip = await patchStatus(orderAId, 'Shipped');
+      expect(illegalSkip.status).toBe(409);
+      expect(illegalSkip.body.code).toBe('INVALID_ORDER_TRANSITION');
+
+      // Legal path: pending -> paid -> shipped -> delivered
+      expect((await patchStatus(orderAId, 'Paid')).status).toBe(200);
+      expect((await patchStatus(orderAId, 'Shipped')).status).toBe(200);
+      expect((await patchStatus(orderAId, 'Delivered')).status).toBe(200);
+
+      // Illegal terminal-state transition: delivered -> cancelled must return 409 INVALID_ORDER_TRANSITION and NEVER restock
+      const illegalTerminal = await patchStatus(orderAId, 'Cancelled');
+      expect(illegalTerminal.status).toBe(409);
+      expect(illegalTerminal.body.code).toBe('INVALID_ORDER_TRANSITION');
+
+      // Stock remains 10 (12 - 2), quota remains 2
+      const afterDeliveredProd = (await (await fetch(`${baseUrl}/api/products/cl_1`)).json()) as any;
+      expect(afterDeliveredProd.product.stock).toBe(10);
+      const afterDeliveredSale = (await (await fetch(`${baseUrl}/api/admin/flash-sales/${saleId}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      })).json()) as any;
+      expect(afterDeliveredSale.sale.quotaUsed).toBe(2);
+
+      // Illegal expiry sweep targeting a Delivered order must also return 409 INVALID_ORDER_TRANSITION
+      const illegalExpire = await fetch(`${baseUrl}/api/admin/orders/expire`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ orderId: orderAId }),
+      });
+      expect(illegalExpire.status).toBe(409);
+      expect(((await illegalExpire.json()) as any).code).toBe('INVALID_ORDER_TRANSITION');
+
+      // 2. Order B: 5 parallel admin cancel requests via Promise.all -> exactly 1 succeeds (200), 4 fail (409 INVALID_ORDER_TRANSITION), stock & quota restored ONCE
+      const orderBRes = (await (await fetch(`${baseUrl}/api/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Bob Race',
+          customerEmail: 'bob.race@example.com',
+          shippingAddress: '20 Race Way',
+          paymentMethod: 'Cash on Delivery',
+          items: [{ productId: 'cl_1', quantity: 2, flashSaleId: saleId }],
+        }),
+      })).json()) as any;
+      expect(orderBRes.ok).toBe(true);
+      const orderBId = orderBRes.order.id as string;
+
+      expect(((await (await fetch(`${baseUrl}/api/products/cl_1`)).json()) as any).product.stock).toBe(8);
+      expect(((await (await fetch(`${baseUrl}/api/admin/flash-sales/${saleId}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      })).json()) as any).sale.quotaUsed).toBe(4);
+
+      const parallelCancels = await Promise.all(
+        Array.from({ length: 5 }, () => patchStatus(orderBId, 'Cancelled')),
+      );
+      const okCancels = parallelCancels.filter((r) => r.status === 200);
+      const conflictCancels = parallelCancels.filter((r) => r.status === 409 && r.body.code === 'INVALID_ORDER_TRANSITION');
+      expect(okCancels).toHaveLength(1);
+      expect(conflictCancels).toHaveLength(4);
+
+      // Stock restored from 8 -> 10 (never inflated above 10), quota restored from 4 -> 2
+      expect(((await (await fetch(`${baseUrl}/api/products/cl_1`)).json()) as any).product.stock).toBe(10);
+      expect(((await (await fetch(`${baseUrl}/api/admin/flash-sales/${saleId}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      })).json()) as any).sale.quotaUsed).toBe(2);
+    } finally {
+      if (serverProc) {
+        serverProc.kill();
+      }
+      await new Promise((r) => setTimeout(r, 150));
+      fs.rmSync(tempAppDir, { recursive: true, force: true });
+    }
+  }, 45000);
 });

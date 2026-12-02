@@ -1,7 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { decryptSecret, encryptSecret } from './crypto.js';
+import {
+  type MasterKeyInput,
+  decryptSecret,
+  encryptSecret,
+  generateMasterKey,
+  loadMasterKey,
+  normalizeMasterKey,
+  rotateEncryptionKey,
+  writeMasterKey,
+} from './crypto.js';
 
 export interface AiSettingsRecord {
   encryptedApiKey: string | null;
@@ -22,6 +31,8 @@ export interface AiRequestHistoryItem {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
   status: 'ok' | 'rejected' | 'error';
   commandCount: number;
   errorMessage: string | null;
@@ -34,12 +45,47 @@ export interface StoredProjectRecord {
   updatedAt: string;
 }
 
+export const DEFAULT_AI_HISTORY_LIMIT = 20;
+export const MIN_AI_HISTORY_LIMIT = 1;
+export const MAX_AI_HISTORY_LIMIT = 100;
+
+export function clampAiHistoryPagination(
+  limit?: unknown,
+  offset?: unknown,
+): { limit: number; offset: number } {
+  let clampedLimit = DEFAULT_AI_HISTORY_LIMIT;
+  if (limit !== undefined && limit !== null && String(limit).trim() !== '') {
+    const parsed = typeof limit === 'number' ? limit : Number(limit);
+    if (Number.isFinite(parsed)) {
+      clampedLimit = Math.min(
+        MAX_AI_HISTORY_LIMIT,
+        Math.max(MIN_AI_HISTORY_LIMIT, Math.trunc(parsed)),
+      );
+    }
+  }
+
+  let clampedOffset = 0;
+  if (offset !== undefined && offset !== null && String(offset).trim() !== '') {
+    const parsed = typeof offset === 'number' ? offset : Number(offset);
+    if (Number.isFinite(parsed)) {
+      clampedOffset = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(parsed)));
+    }
+  }
+
+  return { limit: clampedLimit, offset: clampedOffset };
+}
+
 export class StudioDatabase {
   private db: DatabaseSync;
   private dataDir: string;
 
-  constructor(dataDir: string) {
+  private defaultModel: string;
+  private defaultBaseUrl: string;
+
+  constructor(dataDir: string, defaults: { defaultModel?: string; defaultBaseUrl?: string } = {}) {
     this.dataDir = dataDir;
+    this.defaultModel = defaults.defaultModel?.trim() || 'deepseek-chat';
+    this.defaultBaseUrl = defaults.defaultBaseUrl?.trim() || 'https://api.deepseek.com';
     fs.mkdirSync(dataDir, { recursive: true });
     const dbPath = path.join(dataDir, 'studio.sqlite');
     this.db = new DatabaseSync(dbPath);
@@ -82,14 +128,22 @@ export class StudioDatabase {
       );
     `);
 
+    const aiCols = (this.db.prepare('PRAGMA table_info(ai_requests)').all() as Array<{ name: string }>).map((c) => c.name);
+    if (!aiCols.includes('reasoning_tokens')) {
+      this.db.exec('ALTER TABLE ai_requests ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!aiCols.includes('cached_tokens')) {
+      this.db.exec('ALTER TABLE ai_requests ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0');
+    }
+
     const existing = this.db.prepare('SELECT id FROM ai_settings WHERE id = 1').get();
     if (!existing) {
       this.db
         .prepare(
           `INSERT INTO ai_settings (id, encrypted_api_key, model, base_url, enabled, daily_limit, use_env_fallback, updated_at)
-           VALUES (1, NULL, 'deepseek-chat', 'https://api.deepseek.com', 1, 100, 1, ?)`,
+           VALUES (1, NULL, ?, ?, 1, 100, 1, ?)`,
         )
-        .run(new Date().toISOString());
+        .run(this.defaultModel, this.defaultBaseUrl, new Date().toISOString());
     }
   }
 
@@ -177,12 +231,79 @@ export class StudioDatabase {
     }
   }
 
+  rotateMasterKey(options: {
+    oldKey?: MasterKeyInput;
+    newKey?: MasterKeyInput;
+    persistKeyFile?: boolean;
+  } = {}): { rotated: boolean; hadStoredKey: boolean } {
+    const newKeyBuf =
+      options.newKey !== undefined ? normalizeMasterKey(options.newKey) : generateMasterKey();
+    const explicitOldKeyBuf =
+      options.oldKey !== undefined ? normalizeMasterKey(options.oldKey) : undefined;
+    const persistKeyFile = options.persistKeyFile !== false;
+
+    const settings = this.getAiSettings();
+    const hadStoredKey = settings.encryptedApiKey !== null;
+
+    if (!hadStoredKey) {
+      if (persistKeyFile) {
+        writeMasterKey(this.dataDir, newKeyBuf);
+      }
+      return { rotated: true, hadStoredKey: false };
+    }
+
+    const oldKeyBuf = explicitOldKeyBuf ?? loadMasterKey(this.dataDir);
+    const rotatedCipher = rotateEncryptionKey(oldKeyBuf, newKeyBuf, settings.encryptedApiKey!);
+    const updatedAt = new Date().toISOString();
+
+    let wroteKeyFile = false;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare('UPDATE ai_settings SET encrypted_api_key = ?, updated_at = ? WHERE id = 1')
+        .run(rotatedCipher, updatedAt);
+      if (persistKeyFile) {
+        writeMasterKey(this.dataDir, newKeyBuf);
+        wroteKeyFile = true;
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback errors if transaction already closed
+      }
+      if (wroteKeyFile) {
+        try {
+          writeMasterKey(this.dataDir, oldKeyBuf);
+        } catch {
+          // Best-effort restore of previous key file
+        }
+      }
+      throw err;
+    }
+
+    return { rotated: true, hadStoredKey: true };
+  }
+
+  reencryptStoredApiKey(
+    oldKey: MasterKeyInput,
+    newKey: MasterKeyInput,
+    options: { persistKeyFile?: boolean } = {},
+  ): { rotated: boolean; hadStoredKey: boolean } {
+    return this.rotateMasterKey({
+      oldKey,
+      newKey,
+      persistKeyFile: options.persistKeyFile,
+    });
+  }
+
   recordAiRequest(item: Omit<AiRequestHistoryItem, 'dateKey'>): void {
     const dateKey = item.createdAt.slice(0, 10);
     this.db
       .prepare(
-        `INSERT INTO ai_requests (id, created_at, date_key, prompt, model, prompt_tokens, completion_tokens, total_tokens, status, command_count, error_message)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO ai_requests (id, created_at, date_key, prompt, model, prompt_tokens, completion_tokens, total_tokens, reasoning_tokens, cached_tokens, status, command_count, error_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         item.id,
@@ -193,6 +314,8 @@ export class StudioDatabase {
         item.promptTokens,
         item.completionTokens,
         item.totalTokens,
+        item.reasoningTokens ?? 0,
+        item.cachedTokens ?? 0,
         item.status,
         item.commandCount,
         item.errorMessage,
@@ -201,7 +324,7 @@ export class StudioDatabase {
 
   getRequestsTodayCount(dateKey = new Date().toISOString().slice(0, 10)): number {
     const row = this.db
-      .prepare('SELECT COUNT(*) AS cnt FROM ai_requests WHERE date_key = ?')
+      .prepare("SELECT COUNT(*) AS cnt FROM ai_requests WHERE date_key = ? AND status != 'error'")
       .get(dateKey) as { cnt: number };
     return Number(row?.cnt ?? 0);
   }
@@ -211,13 +334,17 @@ export class StudioDatabase {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    reasoningTokens: number;
+    cachedTokens: number;
   } {
     const row = this.db
       .prepare(
         `SELECT COUNT(*) AS requests,
                 COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
                 COALESCE(SUM(completion_tokens), 0) AS completionTokens,
-                COALESCE(SUM(total_tokens), 0) AS totalTokens
+                COALESCE(SUM(total_tokens), 0) AS totalTokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoningTokens,
+                COALESCE(SUM(cached_tokens), 0) AS cachedTokens
          FROM ai_requests`,
       )
       .get() as Record<string, number>;
@@ -226,16 +353,19 @@ export class StudioDatabase {
       promptTokens: Number(row.promptTokens ?? 0),
       completionTokens: Number(row.completionTokens ?? 0),
       totalTokens: Number(row.totalTokens ?? 0),
+      reasoningTokens: Number(row.reasoningTokens ?? 0),
+      cachedTokens: Number(row.cachedTokens ?? 0),
     };
   }
 
-  listAiHistory(limit = 30): AiRequestHistoryItem[] {
+  listAiHistory(limit: number = DEFAULT_AI_HISTORY_LIMIT, offset = 0): AiRequestHistoryItem[] {
+    const bounds = clampAiHistoryPagination(limit, offset);
     const rows = this.db
       .prepare(
-        `SELECT id, created_at, date_key, prompt, model, prompt_tokens, completion_tokens, total_tokens, status, command_count, error_message
-         FROM ai_requests ORDER BY created_at DESC LIMIT ?`,
+        `SELECT id, created_at, date_key, prompt, model, prompt_tokens, completion_tokens, total_tokens, reasoning_tokens, cached_tokens, status, command_count, error_message
+         FROM ai_requests ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
       )
-      .all(limit) as Array<Record<string, unknown>>;
+      .all(bounds.limit, bounds.offset) as Array<Record<string, unknown>>;
 
     return rows.map((r) => ({
       id: String(r.id),
@@ -246,6 +376,8 @@ export class StudioDatabase {
       promptTokens: Number(r.prompt_tokens ?? 0),
       completionTokens: Number(r.completion_tokens ?? 0),
       totalTokens: Number(r.total_tokens ?? 0),
+      reasoningTokens: Number(r.reasoning_tokens ?? 0),
+      cachedTokens: Number(r.cached_tokens ?? 0),
       status: String(r.status) as 'ok' | 'rejected' | 'error',
       commandCount: Number(r.command_count ?? 0),
       errorMessage: r.error_message ? String(r.error_message) : null,

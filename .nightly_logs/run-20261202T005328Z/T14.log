@@ -1,0 +1,32 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Waiting for the workspace build to complete.
+Waiting for the full test suite to complete.
+Task **T14 — OpenAPI 3.1 contract emission & live route conformance tests** is complete and verified.
+
+### Files Changed
+- [openApiEmitter.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/emitters/openApiEmitter.ts) (new):
+  - Emits valid OpenAPI `3.1.0` JSON (`generateOpenApiSpec`, `emitOpenApiSpecJson`, `resolveOpenApiModuleFlags`) covering all active REST routes across health, storefront bootstrap, auth, catalog, cart, coupons, reviews, checkout/orders, flash sales, payments, collections, and admin endpoints.
+  - Dynamically omits disabled optional modules (omits `/api/payments/vnpay/*` for non-`VND` stores; omits `/api/support-chat`, `/api/policies*`, `/api/support/tickets*`, and `/api/admin/support/tickets*` for non-ecommerce projects; supports explicit overrides).
+  - Defines `components.securitySchemes.bearerAuth`, attaches `security: [{ bearerAuth: [] }]` on all authenticated/admin routes, and emits JSON Schema 2020-12 definitions for `Product`, `Order`, `SupportTicket`, `HealthReady`, `ErrorResponse`, and supporting request/response models.
+  - Runs `stripSecrets()` and metadata sanitization so secrets, private keys, passwords, and internal filesystem paths are never exposed.
+- [exports.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/exports.ts):
+  - Emits `backend/openapi.json` in `generateFullStackBundle()` (and `generateFullStackZip()`), links it from `API_DOCS.md`, and re-exports the OpenAPI emitter APIs.
+  - Adds an `isMain` listen guard, `onClose` sweep-timer cleanup, and `export { app, db }` in generated `server/index.mjs` so both CLI startup (`node server/index.mjs`) and programmatic Fastify `app.inject()` work cleanly.
+- [openApi.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/openApi.test.ts) (new):
+  - Validates OpenAPI `3.1.0` schema structure, `$ref` resolution, path parameter declarations, unique `operationId`s, required core schemas, and `bearerAuth` annotations.
+  - Verifies dynamic omission of VNPay, support chat, policies, and support ticket routes across VND store, USD store, non-ecommerce project, and explicit overrides, plus ZIP bundle inclusion.
+  - Verifies zero leakage of API keys, private keys, demo passwords, and POSIX/Windows filesystem paths.
+  - Executes live Fastify `app.inject()` conformance checks against 100% of documented GET and POST (plus PATCH/DELETE) public, customer, and admin routes, verifying documented status codes, JSON response shapes, Fastify router registration (`app.hasRoute`), `401` unauthenticated enforcement, and `403` admin RBAC enforcement.
+  - Verifies via live spawned HTTP server that omitted optional routes return `404` for a non-ecommerce bundle.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md): Marked `T14` as `[x]` in the Master Index table and task heading.
+
+### Verification Results
+- `npx vitest run packages/generator/tests/openApi.test.ts` — **5 passed** (exit `0`)
+- `npm run typecheck` — **passed** across all 6 workspaces (exit `0`)
+- `npm run build` — **passed** across all 6 workspaces (exit `0`)
+- `npm test` — **16 test files passed, 109 tests passed** (exit `0`)
+
+### Commits (`release2`)
+- `09769bf` — `feat(generator): OpenAPI 3.1 contract emission & live route conformance tests (T14)`
+- `9dd4de0` — `docs: mark T14 done`

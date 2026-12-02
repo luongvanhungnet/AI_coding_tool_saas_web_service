@@ -1,0 +1,26 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+I have implemented the VNPay 2.1.0 IPN hardening (constant-time HMAC-SHA512 verification with algorithm-downgrade and empty-payload rejection, strict `vnp_Amount` / currency validation against authoritative order totals, IPN fingerprint and cross-order `vnp_TransactionNo` replay guards, and `VNP_HASH_SECRET` support/redaction) and verified that all 6 tests in [vnpay.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/vnpay.test.ts) pass. Now waiting for `npm run typecheck && npm run build` to finish before running `npm test`.
+`npm run typecheck` and `npm run build` both exited `0`. Running `npm test` now and waiting for completion.
+Completed **T31 — VNPay 2.1.0 IPN idempotency, `vnp_Amount` check & replay guard** on branch `release2`.
+
+### Files Changed
+- [vnpay.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/vnpay.ts)
+  - Hardened `verifyVnpaySignature()` to keep constant-time `crypto.timingSafeEqual` HMAC-SHA512 verification while rejecting algorithm downgrade (`vnp_SecureHashType` values other than `SHA512`/`HmacSHA512`), non-string/duplicate parameters, and empty signed payloads.
+  - Added `validateVnpayAmount()` and `resolveExpectedVnpayAmount()` enforcing strict positive integer `vnp_Amount` validation against both `payment.amount_vnp` and the authoritative order total (`order.totalMinor * 100` / `order.total * 100`) as well as `vnp_CurrCode === 'VND'` (returning `RspCode: '04'` on mismatch).
+  - Added the SQLite `vnpay_ipn_events` replay ledger in `ensurePaymentsSchema()` and `buildVnpayIpnFingerprint()`, rejecting already-confirmed orders (`RspCode: '02'`), exact duplicate IPN replays (including Pending/ambiguous `07/07` callbacks), and cross-order `vnp_TransactionNo` replay attempts atomically inside `BEGIN IMMEDIATE`.
+  - Added `VNP_HASH_SECRET` fallback support alongside `VNPAY_HASH_SECRET` in `readVnpayConfig()` while ensuring secrets are never logged or echoed in HTTP responses.
+- [vnpay.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/vnpay.test.ts)
+  - Added unit and live-server integration tests covering tampered hashes, algorithm downgrade, duplicate query params, `vnp_Amount` and currency mismatches, exact ambiguous replay, concurrent Paid IPN replays (`Promise.all`), cross-order `vnp_TransactionNo` replay, valid confirmation, and `VNP_HASH_SECRET` zero-leakage across HTTP responses and server logs.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md)
+  - Marked `T31` as `[x]` in the Master Index table and task heading with commit SHA `7aa3abd` and test count summary.
+
+### Verification Results
+- `npx vitest run packages/generator/tests/vnpay.test.ts` — exited `0` (**6/6** tests passed; failed first before the fix to verify the gaps).
+- `npm run typecheck` — exited `0` (all 6 workspaces).
+- `npm run build` — exited `0` (all 6 workspaces, including Vite bundle for `apps/studio`).
+- `npm test` — exited `0` (**17/17** test files, **253/253** tests passed).
+
+### Commits
+- `7aa3abd` — `feat(generator): harden VNPay 2.1.0 IPN idempotency, vnp_Amount check, and replay guard (T31)`
+- `6156eb8` — `docs: mark T31 done`

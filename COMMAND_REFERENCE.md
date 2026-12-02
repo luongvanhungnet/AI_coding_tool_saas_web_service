@@ -56,3 +56,56 @@ DISABLE product.wishlist
 | `CONNECT_ACTION` | `CONNECT_ACTION "btn_1" ON "onClick" DO "action.navigate" WITH {"page":"Cart & Checkout"}` |
 | `SET_THEME` | `SET_THEME "dark"` / `SET_PRIMARY_COLOR "#2563EB"` / `SET_CURRENCY "VND"` |
 | `COLLECTION` / `FIELD` | `COLLECTION products "Products"` followed by `FIELD price number REQUIRED` |
+
+## 3. CLI & Agent Verification Commands
+
+### Documentation consistency
+
+Run `npm run docs:check` to validate root npm script coverage and local Markdown links. Use
+`npm run docs:check -- --json` for a machine-readable report.
+
+### Unified Verification Harness (`npm run verify:agent`)
+
+Run all repository quality gates in a single deterministic command (`scripts/verify-all.mjs`):
+
+```bash
+# Run all 6 verification stages (including Playwright E2E)
+npm run verify:agent
+
+# Fast offline check with deterministic JSON output (skips E2E)
+npm run verify:agent -- --skip-e2e --json
+
+# Pipe clean JSON directly (omitting npm script banner)
+node scripts/verify-all.mjs --skip-e2e --json
+```
+
+| Flag | Effect |
+|---|---|
+| `--json` | Emits a deterministic JSON report (`schemaVersion`, `ok`, `exitCode`, `totalDurationMs`, `summary`, and per-stage `stages[]`) to stdout |
+| `--only <stages>` | Runs a comma-separated list of stage IDs. `legacy` is an alias for `legacy-syntax` |
+| `--skip <stages>` | Excludes the named stage IDs |
+| `--markdown` | Prints a Markdown report |
+| `--assert-clean` | Requires an empty Git porcelain status before and after the run |
+| `--skip-e2e` | Skips Stage 6 (`npm run test:e2e`) and marks it `skipped` in the report |
+| `--keep-temp` | Preserves the OS temporary directory created during Stage 5 instead of removing it in `finally` |
+| `--continue-on-error` | Executes remaining stages after a failure so all stage statuses are collected before exiting non-zero |
+
+| Stage | ID | Check |
+|---|---|---|
+| 1 | `typecheck` | `npm run typecheck` across all 6 workspaces |
+| 2 | `build` | `npm run build` + Studio JS bundle chunk budget check (`< 500 kB`) |
+| 3 | `unit-tests` | `npm test` (Vitest across all workspaces, offline/mock mode) |
+| 4 | `legacy-syntax` | `node --check server.js && node --check starter-projects.js` |
+| 5 | `dsl-fullstack-smoke` | `dsl:compile --check` + full-stack export of `examples/ecommerce.dsl.md` and `examples/ecommerce-advanced.dsl.md` in an OS temp dir, idempotent `--migrate-only`, and live `/api/health/ready` smoke check |
+| 6 | `e2e` | `npm run test:e2e` (skipped when `--skip-e2e` is set) |
+
+### DSL Static Validation & Compilation (`npm run dsl:compile`)
+
+```bash
+# Lint and dry-run validate a Markdown DSL script (human-readable or JSON)
+npm run dsl:compile -- --check examples/ecommerce.dsl.md
+npm run dsl:compile -- --check --json examples/ecommerce-advanced.dsl.md
+
+# Export standalone web or full-stack store from a Markdown DSL script
+npm run dsl:compile -- examples/ecommerce.dsl.md ./my-store fullstack
+```

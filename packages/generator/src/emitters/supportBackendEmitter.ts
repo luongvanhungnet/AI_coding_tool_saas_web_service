@@ -1,5 +1,11 @@
 import type { Project } from '@templateforge/core';
-import { buildDefaultStorePolicies, SUPPORT_LIMITS } from './supportContracts.js';
+import {
+  ALLOWED_TICKET_TRANSITIONS,
+  buildDefaultStorePolicies,
+  INVALID_TICKET_TRANSITION_CODE,
+  SUPPORT_LIMITS,
+  TERMINAL_TICKET_STATUSES,
+} from './supportContracts.js';
 
 export function buildPoliciesJson(project: Project): string {
   return JSON.stringify(buildDefaultStorePolicies(project), null, 2);
@@ -58,9 +64,16 @@ import fs from 'node:fs';
 const ALLOWED_CATEGORIES = new Set(['order', 'shipping', 'returns', 'payment', 'product', 'other']);
 const ALLOWED_STATUSES = new Set(['open', 'in_progress', 'waiting_customer', 'resolved', 'closed']);
 
+export const INVALID_TICKET_TRANSITION_CODE = ${JSON.stringify(INVALID_TICKET_TRANSITION_CODE)};
+export const ALLOWED_TICKET_TRANSITIONS = Object.freeze(${JSON.stringify(ALLOWED_TICKET_TRANSITIONS)});
+export const TERMINAL_TICKET_STATUSES = Object.freeze(${JSON.stringify(TERMINAL_TICKET_STATUSES)});
+
 const LIMITS = {
+  minSubjectLength: ${SUPPORT_LIMITS.minSubjectLength},
   maxSubjectLength: ${SUPPORT_LIMITS.maxSubjectLength},
+  minMessageLength: ${SUPPORT_LIMITS.minMessageLength},
   maxMessageLength: ${SUPPORT_LIMITS.maxMessageLength},
+  minNameLength: ${SUPPORT_LIMITS.minNameLength},
   maxNameLength: ${SUPPORT_LIMITS.maxNameLength},
   maxEmailLength: ${SUPPORT_LIMITS.maxEmailLength},
   maxOrderRefLength: ${SUPPORT_LIMITS.maxOrderRefLength},
@@ -69,6 +82,75 @@ const LIMITS = {
   rateLimitWindowMs: ${SUPPORT_LIMITS.rateLimitWindowMs},
   rateLimitMaxWrites: ${SUPPORT_LIMITS.rateLimitMaxWrites},
 };
+
+export function normalizeTicketStatus(raw) {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(ALLOWED_TICKET_TRANSITIONS, key) ? key : null;
+}
+
+export function canTransitionTicketStatus(fromStatus, toStatus) {
+  const from = normalizeTicketStatus(fromStatus);
+  const to = normalizeTicketStatus(toStatus);
+  if (!from || !to) return false;
+  return ALLOWED_TICKET_TRANSITIONS[from].includes(to);
+}
+
+export function validateTicketTransition(fromStatus, toStatus) {
+  const to = normalizeTicketStatus(toStatus);
+  if (!to) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_TICKET_STATUS',
+      error: 'Trạng thái phiếu không hợp lệ.',
+    };
+  }
+  const from = normalizeTicketStatus(fromStatus);
+  if (!from) {
+    return {
+      ok: false,
+      status: 409,
+      code: INVALID_TICKET_TRANSITION_CODE,
+      error: 'Trạng thái hiện tại của phiếu không hợp lệ.',
+      from: String(fromStatus ?? ''),
+      to,
+      allowed: [],
+    };
+  }
+  const allowed = ALLOWED_TICKET_TRANSITIONS[from];
+  if (!allowed.includes(to)) {
+    return {
+      ok: false,
+      status: 409,
+      code: INVALID_TICKET_TRANSITION_CODE,
+      error: 'Không thể chuyển trạng thái phiếu từ "' + from + '" sang "' + to + '".',
+      from,
+      to,
+      allowed: [...allowed],
+    };
+  }
+  return { ok: true, from, to };
+}
+
+export function sanitizeSupportText(raw) {
+  let text = String(raw ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+
+  for (let i = 0; i < 5; i += 1) {
+    const next = text
+      .replace(/<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+      .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+      .replace(/<\/?[a-zA-Z!][^>]*>/g, '')
+      .replace(/\b(?:javascript|vbscript)\s*:/gi, '')
+      .replace(/\bdata\s*:\s*text\/html/gi, '');
+    if (next === text) break;
+    text = next;
+  }
+
+  return text.replace(/</g, '&lt;').replace(/>/g, '&gt;').trim();
+}
 
 const FALLBACK_POLICIES = {
   locale: 'vi-VN',
@@ -103,7 +185,7 @@ function readPoliciesConfig(policiesFile) {
 }
 
 function cleanText(val, maxLen) {
-  return String(val ?? '').trim().slice(0, maxLen + 1);
+  return sanitizeSupportText(val).slice(0, maxLen + 1);
 }
 
 function isValidEmail(email) {
@@ -122,15 +204,29 @@ function clampOffset(raw) {
   return Math.floor(num);
 }
 
+// Public (unauthenticated) guest ticket projection: never exposes customer email, phone, or name PII.
+function serializeGuestTicket(row) {
+  return {
+    id: row.id,
+    ticketCode: row.ticket_code,
+    category: row.category,
+    orderRef: sanitizeSupportText(row.order_ref),
+    subject: sanitizeSupportText(row.subject),
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function serializePublicTicket(row, publicMessageCount) {
   return {
     id: row.id,
     ticketCode: row.ticket_code,
     category: row.category,
-    orderRef: row.order_ref,
-    subject: row.subject,
+    orderRef: sanitizeSupportText(row.order_ref),
+    subject: sanitizeSupportText(row.subject),
     status: row.status,
-    customerName: row.customer_name,
+    customerName: sanitizeSupportText(row.customer_name),
     customerEmail: row.customer_email,
     messageCount: Number(publicMessageCount || 0),
     createdAt: row.created_at,
@@ -144,10 +240,10 @@ function serializeAdminTicket(row, totalMessageCount) {
     ticketCode: row.ticket_code,
     userId: row.user_id || null,
     category: row.category,
-    orderRef: row.order_ref,
-    subject: row.subject,
+    orderRef: sanitizeSupportText(row.order_ref),
+    subject: sanitizeSupportText(row.subject),
     status: row.status,
-    customerName: row.customer_name,
+    customerName: sanitizeSupportText(row.customer_name),
     customerEmail: row.customer_email,
     messageCount: Number(totalMessageCount || 0),
     createdAt: row.created_at,
@@ -161,8 +257,8 @@ function serializePublicMessage(row) {
     id: row.id,
     ticketId: row.ticket_id,
     senderRole: isStaff ? 'staff' : 'customer',
-    senderName: isStaff ? 'Hỗ trợ cửa hàng' : row.sender_name,
-    body: row.body,
+    senderName: isStaff ? 'Hỗ trợ cửa hàng' : sanitizeSupportText(row.sender_name),
+    body: sanitizeSupportText(row.body),
     isInternal: false,
     createdAt: row.created_at,
   };
@@ -173,8 +269,8 @@ function serializeAdminMessage(row) {
     id: row.id,
     ticketId: row.ticket_id,
     senderRole: row.sender_role,
-    senderName: row.sender_name,
-    body: row.body,
+    senderName: sanitizeSupportText(row.sender_name),
+    body: sanitizeSupportText(row.body),
     isInternal: Boolean(row.is_internal),
     createdAt: row.created_at,
   };
@@ -299,24 +395,35 @@ export function registerSupportRoutes(app, deps) {
       return reply.status(400).send({ ok: false, error: 'Danh mục hỗ trợ không hợp lệ.' });
     }
 
-    const subject = String(body.subject ?? '').trim();
-    if (subject.length < 3 || subject.length > LIMITS.maxSubjectLength) {
+    const rawSubject = String(body.subject ?? '').trim();
+    const subject = sanitizeSupportText(rawSubject);
+    if (
+      rawSubject.length > LIMITS.maxSubjectLength ||
+      subject.length < LIMITS.minSubjectLength ||
+      subject.length > LIMITS.maxSubjectLength
+    ) {
       return reply.status(400).send({
         ok: false,
-        error: 'Tiêu đề yêu cầu phải từ 3 đến ' + LIMITS.maxSubjectLength + ' ký tự.',
+        error: 'Tiêu đề yêu cầu phải từ ' + LIMITS.minSubjectLength + ' đến ' + LIMITS.maxSubjectLength + ' ký tự.',
       });
     }
 
-    const messageText = String(body.message ?? body.body ?? '').trim();
-    if (messageText.length < 2 || messageText.length > LIMITS.maxMessageLength) {
+    const rawMessageText = String(body.message ?? body.body ?? '').trim();
+    const messageText = sanitizeSupportText(rawMessageText);
+    if (
+      rawMessageText.length > LIMITS.maxMessageLength ||
+      messageText.length < LIMITS.minMessageLength ||
+      messageText.length > LIMITS.maxMessageLength
+    ) {
       return reply.status(400).send({
         ok: false,
-        error: 'Nội dung chi tiết phải từ 2 đến ' + LIMITS.maxMessageLength + ' ký tự.',
+        error: 'Nội dung chi tiết phải từ ' + LIMITS.minMessageLength + ' đến ' + LIMITS.maxMessageLength + ' ký tự.',
       });
     }
 
-    const orderRef = String(body.orderRef ?? '').trim();
-    if (orderRef.length > LIMITS.maxOrderRefLength) {
+    const rawOrderRef = String(body.orderRef ?? '').trim();
+    const orderRef = sanitizeSupportText(rawOrderRef);
+    if (rawOrderRef.length > LIMITS.maxOrderRefLength || orderRef.length > LIMITS.maxOrderRefLength) {
       return reply.status(400).send({
         ok: false,
         error: 'Mã đơn hàng tham chiếu tối đa ' + LIMITS.maxOrderRefLength + ' ký tự.',
@@ -329,18 +436,23 @@ export function registerSupportRoutes(app, deps) {
 
     if (authUser) {
       userId = String(authUser.id);
-      customerName = cleanText(authUser.name || 'Khách hàng', LIMITS.maxNameLength).slice(0, LIMITS.maxNameLength);
+      customerName = cleanText(authUser.name || 'Khách hàng', LIMITS.maxNameLength).slice(0, LIMITS.maxNameLength) || 'Khách hàng';
       customerEmail = String(authUser.email || '').trim().toLowerCase();
       if (!isValidEmail(customerEmail)) {
         return reply.status(400).send({ ok: false, error: 'Tài khoản thiếu email hợp lệ.' });
       }
     } else {
-      customerName = String(body.customerName ?? '').trim();
+      const rawCustomerName = String(body.customerName ?? '').trim();
+      customerName = sanitizeSupportText(rawCustomerName);
       customerEmail = String(body.customerEmail ?? '').trim().toLowerCase();
-      if (customerName.length < 2 || customerName.length > LIMITS.maxNameLength) {
+      if (
+        rawCustomerName.length > LIMITS.maxNameLength ||
+        customerName.length < LIMITS.minNameLength ||
+        customerName.length > LIMITS.maxNameLength
+      ) {
         return reply.status(400).send({
           ok: false,
-          error: 'Họ tên phải từ 2 đến ' + LIMITS.maxNameLength + ' ký tự.',
+          error: 'Họ tên phải từ ' + LIMITS.minNameLength + ' đến ' + LIMITS.maxNameLength + ' ký tự.',
         });
       }
       if (!isValidEmail(customerEmail)) {
@@ -378,16 +490,7 @@ export function registerSupportRoutes(app, deps) {
     if (!authUser) {
       return reply.status(201).send({
         ok: true,
-        ticket: {
-          id: ticketRow.id,
-          ticketCode: ticketRow.ticket_code,
-          category: ticketRow.category,
-          orderRef: ticketRow.order_ref,
-          subject: ticketRow.subject,
-          status: ticketRow.status,
-          createdAt: ticketRow.created_at,
-          updatedAt: ticketRow.updated_at,
-        },
+        ticket: serializeGuestTicket(ticketRow),
       });
     }
 
@@ -454,11 +557,16 @@ export function registerSupportRoutes(app, deps) {
       return reply.status(409).send({ ok: false, error: 'Phiếu hỗ trợ đã đóng, vui lòng tạo yêu cầu mới nếu cần.' });
     }
 
-    const bodyText = String(req.body?.body ?? req.body?.message ?? '').trim();
-    if (bodyText.length < 2 || bodyText.length > LIMITS.maxMessageLength) {
+    const rawBodyText = String(req.body?.body ?? req.body?.message ?? '').trim();
+    const bodyText = sanitizeSupportText(rawBodyText);
+    if (
+      rawBodyText.length > LIMITS.maxMessageLength ||
+      bodyText.length < LIMITS.minMessageLength ||
+      bodyText.length > LIMITS.maxMessageLength
+    ) {
       return reply.status(400).send({
         ok: false,
-        error: 'Nội dung phản hồi phải từ 2 đến ' + LIMITS.maxMessageLength + ' ký tự.',
+        error: 'Nội dung phản hồi phải từ ' + LIMITS.minMessageLength + ' đến ' + LIMITS.maxMessageLength + ' ký tự.',
       });
     }
 
@@ -470,7 +578,7 @@ export function registerSupportRoutes(app, deps) {
 
     const now = new Date().toISOString();
     const messageId = 'msg_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
-    const senderName = cleanText(user.name || ticketRow.customer_name, LIMITS.maxNameLength).slice(0, LIMITS.maxNameLength);
+    const senderName = cleanText(user.name || ticketRow.customer_name, LIMITS.maxNameLength).slice(0, LIMITS.maxNameLength) || 'Khách hàng';
     const nextStatus =
       ticketRow.status === 'waiting_customer' || ticketRow.status === 'resolved' ? 'open' : ticketRow.status;
 
@@ -575,20 +683,53 @@ export function registerSupportRoutes(app, deps) {
     }
 
     const body = req.body || {};
-    const bodyText = String(body.body ?? body.message ?? '').trim();
-    if (bodyText.length < 2 || bodyText.length > LIMITS.maxMessageLength) {
+    const rawBodyText = String(body.body ?? body.message ?? '').trim();
+    const bodyText = sanitizeSupportText(rawBodyText);
+    if (
+      rawBodyText.length > LIMITS.maxMessageLength ||
+      bodyText.length < LIMITS.minMessageLength ||
+      bodyText.length > LIMITS.maxMessageLength
+    ) {
       return reply.status(400).send({
         ok: false,
-        error: 'Nội dung phản hồi phải từ 2 đến ' + LIMITS.maxMessageLength + ' ký tự.',
+        error: 'Nội dung phản hồi phải từ ' + LIMITS.minMessageLength + ' đến ' + LIMITS.maxMessageLength + ' ký tự.',
       });
     }
 
     const isInternal = Boolean(body.isInternal);
+    if (!isInternal && ticketRow.status === 'closed') {
+      return reply.status(409).send({
+        ok: false,
+        code: INVALID_TICKET_TRANSITION_CODE,
+        error: 'Không thể gửi phản hồi công khai cho phiếu hỗ trợ đã đóng.',
+        from: 'closed',
+        to: 'closed',
+        allowed: [],
+      });
+    }
+
     let nextStatus = ticketRow.status;
     if (body.status !== undefined && body.status !== '') {
-      const requestedStatus = String(body.status).trim().toLowerCase();
-      if (!ALLOWED_STATUSES.has(requestedStatus)) {
-        return reply.status(400).send({ ok: false, error: 'Trạng thái phiếu không hợp lệ.' });
+      const requestedStatus = normalizeTicketStatus(body.status);
+      if (!requestedStatus) {
+        return reply.status(400).send({
+          ok: false,
+          code: 'INVALID_TICKET_STATUS',
+          error: 'Trạng thái phiếu không hợp lệ.',
+        });
+      }
+      if (requestedStatus !== ticketRow.status) {
+        const transition = validateTicketTransition(ticketRow.status, requestedStatus);
+        if (!transition.ok) {
+          return reply.status(transition.status).send({
+            ok: false,
+            code: transition.code,
+            error: transition.error,
+            from: transition.from,
+            to: transition.to,
+            allowed: transition.allowed,
+          });
+        }
       }
       nextStatus = requestedStatus;
     } else if (!isInternal && ticketRow.status === 'open') {
@@ -603,7 +744,7 @@ export function registerSupportRoutes(app, deps) {
 
     const now = new Date().toISOString();
     const messageId = 'msg_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
-    const adminName = cleanText(admin.name || 'Hỗ trợ cửa hàng', LIMITS.maxNameLength).slice(0, LIMITS.maxNameLength);
+    const adminName = cleanText(admin.name || 'Hỗ trợ cửa hàng', LIMITS.maxNameLength).slice(0, LIMITS.maxNameLength) || 'Hỗ trợ cửa hàng';
 
     db.exec('BEGIN');
     try {
@@ -640,10 +781,18 @@ export function registerSupportRoutes(app, deps) {
       return reply.status(404).send({ ok: false, error: 'Không tìm thấy phiếu hỗ trợ.' });
     }
 
-    const nextStatus = String(req.body?.status || '').trim().toLowerCase();
-    if (!ALLOWED_STATUSES.has(nextStatus)) {
-      return reply.status(400).send({ ok: false, error: 'Trạng thái phiếu không hợp lệ.' });
+    const transition = validateTicketTransition(ticketRow.status, req.body?.status);
+    if (!transition.ok) {
+      return reply.status(transition.status).send({
+        ok: false,
+        code: transition.code,
+        error: transition.error,
+        ...(transition.from !== undefined ? { from: transition.from } : {}),
+        ...(transition.to !== undefined ? { to: transition.to } : {}),
+        ...(transition.allowed !== undefined ? { allowed: transition.allowed } : {}),
+      });
     }
+    const nextStatus = transition.to;
 
     const now = new Date().toISOString();
     db.prepare('UPDATE support_tickets SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, now, ticketRow.id);

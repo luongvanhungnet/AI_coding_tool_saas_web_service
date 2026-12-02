@@ -49,14 +49,16 @@ const SortableComponentFrame: React.FC<{
         <span
           {...listeners}
           {...attributes}
+          aria-label={`Drag to reorder ${instance.templateId}`}
           className="cursor-grab active:cursor-grabbing p-0.5 text-slate-400 hover:text-white"
           title="Drag to reorder"
         >
-          <GripVertical size={12} />
+          <GripVertical size={12} aria-hidden="true" />
         </span>
         <span className="px-1 font-mono text-blue-300">{instance.templateId}</span>
         <button
           type="button"
+          aria-label={`Move ${instance.templateId} up`}
           onClick={(e) => {
             e.stopPropagation();
             onMove(-1);
@@ -64,10 +66,11 @@ const SortableComponentFrame: React.FC<{
           className="p-0.5 hover:text-blue-400"
           title="Move Up"
         >
-          <ArrowUp size={12} />
+          <ArrowUp size={12} aria-hidden="true" />
         </button>
         <button
           type="button"
+          aria-label={`Move ${instance.templateId} down`}
           onClick={(e) => {
             e.stopPropagation();
             onMove(1);
@@ -75,10 +78,11 @@ const SortableComponentFrame: React.FC<{
           className="p-0.5 hover:text-blue-400"
           title="Move Down"
         >
-          <ArrowDown size={12} />
+          <ArrowDown size={12} aria-hidden="true" />
         </button>
         <button
           type="button"
+          aria-label={`Delete ${instance.templateId}`}
           onClick={(e) => {
             e.stopPropagation();
             onDelete();
@@ -86,7 +90,7 @@ const SortableComponentFrame: React.FC<{
           className="p-0.5 text-red-400 hover:text-red-300"
           title="Delete Component"
         >
-          <Trash2 size={12} />
+          <Trash2 size={12} aria-hidden="true" />
         </button>
       </div>
       {children}

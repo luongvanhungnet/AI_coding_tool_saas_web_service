@@ -38,7 +38,7 @@ exported-store/
 4. To back up the SQLite database (`server/app-data.sqlite`) and `project.json`, run `backup.bat`.
 
 ## 3. Sharing on Local Wi-Fi (LAN) vs. Public Internet (CGNAT Notice)
-- **Local Network (LAN)**: Set `HOST=0.0.0.0` before starting `node server/index.mjs` (or check **Allow LAN** in Studio's Publish -> Local Web Hosting panel). Devices on the same Wi-Fi can access `http://<your-lan-ip>:4000`.
+- **Local Network (LAN)**: Set `HOST=0.0.0.0` before starting `node server/index.mjs`. Devices on the same Wi-Fi can access `http://<your-lan-ip>:4000`. Studio's Local Web Hosting serves on loopback.
 - **Public Internet & CGNAT Limitation**: Many home ISPs use Carrier-Grade NAT (**CGNAT**), which blocks inbound router port-forwarding. For public e-commerce stores:
   - Deploy the exported folder to a lightweight Linux/Windows VPS (1 vCPU, 1–2 GB RAM) behind **Caddy** or **Nginx** with automatic Let's Encrypt HTTPS, OR
   - Use a secure outbound tunnel such as **Cloudflare Tunnel** (`cloudflared`) or **Tailscale Funnel**.

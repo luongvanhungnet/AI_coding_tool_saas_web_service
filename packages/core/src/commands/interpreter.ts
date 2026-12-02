@@ -171,7 +171,7 @@ export function applyCommands<RenderResult>(
           const newProj = createEmptyProject({
             id: draft.id,
             name: cleanName,
-            description: cmd.description ? sanitizeText(cmd.description) : draft.description,
+            description: cmd.description !== undefined ? sanitizeText(cmd.description) : draft.description,
           });
           if (cmd.currency) newProj.theme.currency = cmd.currency;
           draft = newProj;
@@ -182,6 +182,9 @@ export function applyCommands<RenderResult>(
           const cleanName = sanitizeText(cmd.name).trim();
           const existing = findPage(draft, cleanName);
           if (existing) {
+            if (cmd.icon) {
+              existing.icon = cmd.icon;
+            }
             summary.push(`Page "${cleanName}" already exists (kept existing page)`);
             break;
           }

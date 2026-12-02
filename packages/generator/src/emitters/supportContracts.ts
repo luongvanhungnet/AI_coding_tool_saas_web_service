@@ -38,6 +38,105 @@ export const TICKET_STATUSES = [
 
 export type TicketStatus = (typeof TICKET_STATUSES)[number];
 
+export const INVALID_TICKET_TRANSITION_CODE = 'INVALID_TICKET_TRANSITION' as const;
+
+export const ALLOWED_TICKET_TRANSITIONS: Readonly<Record<TicketStatus, readonly TicketStatus[]>> = Object.freeze({
+  open: Object.freeze(['in_progress', 'waiting_customer', 'resolved', 'closed'] as const),
+  in_progress: Object.freeze(['waiting_customer', 'resolved', 'closed'] as const),
+  waiting_customer: Object.freeze(['open', 'in_progress', 'resolved', 'closed'] as const),
+  resolved: Object.freeze(['open', 'closed'] as const),
+  closed: Object.freeze([] as const),
+});
+
+export const TERMINAL_TICKET_STATUSES = Object.freeze(['closed'] as const);
+
+export type TicketTransitionResult =
+  | {
+      ok: true;
+      from: TicketStatus;
+      to: TicketStatus;
+    }
+  | {
+      ok: false;
+      status: 400 | 409;
+      code: 'INVALID_TICKET_STATUS' | typeof INVALID_TICKET_TRANSITION_CODE;
+      error: string;
+      from?: string;
+      to?: string;
+      allowed?: TicketStatus[];
+    };
+
+export function normalizeTicketStatus(raw: unknown): TicketStatus | null {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(ALLOWED_TICKET_TRANSITIONS, key)
+    ? (key as TicketStatus)
+    : null;
+}
+
+export function canTransitionTicketStatus(fromStatus: unknown, toStatus: unknown): boolean {
+  const from = normalizeTicketStatus(fromStatus);
+  const to = normalizeTicketStatus(toStatus);
+  if (!from || !to) return false;
+  return ALLOWED_TICKET_TRANSITIONS[from].includes(to);
+}
+
+export function validateTicketTransition(fromStatus: unknown, toStatus: unknown): TicketTransitionResult {
+  const to = normalizeTicketStatus(toStatus);
+  if (!to) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_TICKET_STATUS',
+      error: 'Trạng thái phiếu không hợp lệ.',
+    };
+  }
+  const from = normalizeTicketStatus(fromStatus);
+  if (!from) {
+    return {
+      ok: false,
+      status: 409,
+      code: INVALID_TICKET_TRANSITION_CODE,
+      error: 'Trạng thái hiện tại của phiếu không hợp lệ.',
+      from: String(fromStatus ?? ''),
+      to,
+      allowed: [],
+    };
+  }
+  const allowed = ALLOWED_TICKET_TRANSITIONS[from];
+  if (!allowed.includes(to)) {
+    return {
+      ok: false,
+      status: 409,
+      code: INVALID_TICKET_TRANSITION_CODE,
+      error: `Không thể chuyển trạng thái phiếu từ "${from}" sang "${to}".`,
+      from,
+      to,
+      allowed: [...allowed],
+    };
+  }
+  return { ok: true, from, to };
+}
+
+export function sanitizeSupportText(raw: unknown): string {
+  let text = String(raw ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+
+  for (let i = 0; i < 5; i += 1) {
+    const next = text
+      .replace(/<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+      .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+      .replace(/<\/?[a-zA-Z!][^>]*>/g, '')
+      .replace(/\b(?:javascript|vbscript)\s*:/gi, '')
+      .replace(/\bdata\s*:\s*text\/html/gi, '');
+    if (next === text) break;
+    text = next;
+  }
+
+  return text.replace(/</g, '&lt;').replace(/>/g, '&gt;').trim();
+}
+
 export const TICKET_CATEGORIES = [
   'order',
   'shipping',
@@ -82,8 +181,11 @@ export interface StorePoliciesConfig {
 }
 
 export const SUPPORT_LIMITS = {
+  minSubjectLength: 3,
   maxSubjectLength: 140,
+  minMessageLength: 2,
   maxMessageLength: 2000,
+  minNameLength: 2,
   maxNameLength: 100,
   maxEmailLength: 160,
   maxOrderRefLength: 64,

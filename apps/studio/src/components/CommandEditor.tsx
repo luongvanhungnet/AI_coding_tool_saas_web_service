@@ -1,8 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { BookOpen, CheckCircle2, Play, RefreshCw } from 'lucide-react';
-import { formatCommandMarkdown, projectToCommandText } from '@templateforge/core';
+import { formatCommandMarkdown, lintCommandScript, projectToCommandText, type LintDiagnostic, type Project } from '@templateforge/core';
+import { defaultRegistry } from '@templateforge/templates';
 import ecommerceExample from '../../../../examples/ecommerce.dsl.md?raw';
 import { useStudioStore } from '../store/useStudioStore';
+
+export function checkCommandScript(text: string, project?: Project) {
+  const { errors, warnings } = lintCommandScript(text, defaultRegistry, project);
+  const format = ({ line, code, message }: LintDiagnostic) => `Line ${line} [${code}] ${message}`;
+  return { errors: errors.map(format), warnings: warnings.map(format) };
+}
 
 export const CommandEditor: React.FC = () => {
   const { history, applyCommandScript } = useStudioStore();
@@ -10,15 +17,18 @@ export const CommandEditor: React.FC = () => {
 
   const [text, setText] = useState(() => projectToCommandText(project));
   const [errors, setErrors] = useState<string[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [showRef, setShowRef] = useState(false);
 
   useEffect(() => {
     setText(projectToCommandText(project));
+    setWarnings([]);
   }, [project]);
 
   const handleApply = () => {
-    const res = applyCommandScript(text);
-    setErrors(res.errors);
+    const result = checkCommandScript(text, project);
+    setWarnings(result.warnings);
+    setErrors(result.errors.length ? result.errors : applyCommandScript(text).errors);
   };
 
   return (
@@ -45,6 +55,7 @@ export const CommandEditor: React.FC = () => {
                 try {
                   setText(await file.text());
                   setErrors([]);
+                  setWarnings([]);
                 } catch {
                   setErrors(['Could not read the script file.']);
                 }
@@ -53,7 +64,7 @@ export const CommandEditor: React.FC = () => {
           </label>
           <button
             type="button"
-            onClick={() => { setText(ecommerceExample); setErrors([]); }}
+            onClick={() => { setText(ecommerceExample); setErrors([]); setWarnings([]); }}
             className="px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300 hover:bg-slate-800"
           >
             Load ecommerce example
@@ -70,6 +81,7 @@ export const CommandEditor: React.FC = () => {
             onClick={() => {
               setText(formatCommandMarkdown(projectToCommandText(project)));
               setErrors([]);
+              setWarnings([]);
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300 hover:bg-slate-800"
           >
@@ -93,6 +105,12 @@ export const CommandEditor: React.FC = () => {
             <div key={i}>• {e}</div>
           ))}
         </div>
+      )}
+
+      {warnings.length > 0 && (
+        <ul aria-label="Validation warnings" className="text-xs text-amber-300">
+          {warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+        </ul>
       )}
 
       {showRef && (
@@ -127,7 +145,7 @@ FIELD title string REQUIRED`}
         <textarea
           data-testid="command-script-textarea"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => { setText(e.target.value); setErrors([]); setWarnings([]); }}
           spellCheck={false}
           className="flex-1 p-3 bg-transparent text-slate-100 font-mono text-xs leading-5 outline-none resize-none"
         />

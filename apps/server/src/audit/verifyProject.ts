@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { chromium, type Browser, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { demoMediaFiles, isSafeRelativePath, type Project } from '@templateforge/core';
 import { generateAppFiles } from '@templateforge/generator';
 import type { AuditVerifier } from './handler.js';
@@ -66,6 +66,7 @@ export const verifyProject: AuditVerifier = async (project, input) => {
   const checks: string[] = [];
   let workspace: string | undefined;
   let browser: Browser | undefined;
+  let context: BrowserContext | undefined;
   let step = 'Preparing the test environment';
   try {
     const tsc = require.resolve('typescript/bin/tsc');
@@ -103,7 +104,7 @@ export const verifyProject: AuditVerifier = async (project, input) => {
     checks.push('Generated Vite production build passed.');
 
     step = 'Opening the production bundle in Chromium';
-    const context = await browser.newContext({ serviceWorkers: 'block' });
+    context = await browser.newContext({ serviceWorkers: 'block' });
     const dist = path.join(workspace, 'dist');
     const base = new URL(project.webPublishConfig.basePath || './', previewOrigin + '/');
     if (base.origin !== previewOrigin) throw new Error('The preview requires a local web base path.');
@@ -167,6 +168,7 @@ export const verifyProject: AuditVerifier = async (project, input) => {
       error: step + ': ' + (workspace ? detail.split(workspace).join('[test workspace]') : detail).slice(0, 900),
     };
   } finally {
+    await context?.close().catch(() => undefined);
     await browser?.close().catch(() => undefined);
     if (workspace) await fs.rm(workspace, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   }

@@ -1,0 +1,28 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+Running `npm run typecheck` across all workspaces; waiting for completion.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+`npm run typecheck` passed. Waiting for `npm run build` to finish.
+`npm run build` passed. Waiting for `npm test` to complete.
+Completed **T22 — History manager snapshot compaction & bounded stack cap** on branch `release2`.
+
+### Files Changed
+- [history.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/history/history.ts):
+  - Added `DEFAULT_HISTORY_MAX_ENTRIES = 50`, `canonicalSerialize()`, and `HistoryManager<T = Project>` backed by a fixed-capacity circular ring buffer (`BoundedRingStack`) for O(1) oldest-entry eviction and strictly bounded memory.
+  - Added consecutive identical snapshot deduplication (including object-key-order invariance via `canonicalSerialize`), skipping no-op pushes without mutating `past` or clearing `future`.
+  - Cleared the redo stack on genuinely new mutations and guaranteed `present`, `getPresent()`, `undo()`, `redo()`, and `toState()` always return deep-cloned snapshots isolated from caller mutations.
+  - Exposed accurate `canUndo`, `canRedo`, `undoCount`, `redoCount`, `clear(nextPresent?)`, `toState()`, and `HistoryManager.fromState()`.
+  - Hardened functional helpers (`createHistoryState`, `pushHistory`, `undoHistory`, `redoHistory`, `clearHistory`, `canUndoHistory`, `canRedoHistory`) with identical cap enforcement, deduplication, and cloning invariants while maintaining full backward compatibility.
+- [core.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/core.test.ts#L1301-L1562):
+  - Added 4 test cases covering default (`50`) and custom (`3`, `1`, `0`) bounded ring-buffer eviction, consecutive identical snapshot deduplication & redo-stack clearing, deep-clone isolation across `push`/`present`/`undo`/`redo`, and `canUndo`/`canRedo` invariants across `push`, `undo`, `redo`, `clear`, `toState`/`fromState`, and functional helpers.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md#L57):
+  - Marked `T22` as `[x]` in the Master Index table and task heading with commit `b47e718` and test summary.
+
+### Verification Results
+- `npx vitest run packages/core/tests/core.test.ts` — **PASS** (`30/30` tests passed; verified new tests failed before implementation).
+- `npm run typecheck` — **PASS** (exit `0` across all 6 workspaces).
+- `npm run build` — **PASS** (exit `0` across all 6 workspaces).
+- `npm test` — **PASS** (`17/17` test files, `221/221` tests passed).
+
+### Commits
+- `b47e718` — `feat(core): add HistoryManager snapshot compaction & bounded stack cap (T22)`
+- `7c0a9fe` — `docs: mark T22 done`

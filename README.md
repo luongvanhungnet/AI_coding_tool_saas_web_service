@@ -115,6 +115,20 @@ The legacy 2D Game Studio has its own entry point. Run `npm run legacy:game-stud
 
 ## Development checks
 
+Run the unified agent verification harness to execute workspace typecheck, production builds (including the `< 500 kB` Studio bundle chunk budget), Vitest across all workspaces, legacy Game Studio syntax checks, DSL lint/full-stack export/SQLite migration/live `/api/health/ready` smoke checks, and Playwright E2E tests in one command:
+
+```sh
+# Full verification (includes Playwright E2E)
+npm run verify:agent
+
+# Offline CI / fast agent check with deterministic JSON output (skips E2E)
+npm run verify:agent -- --skip-e2e --json
+```
+
+Supported flags: `--json` (machine-readable report; use `npm run -s verify:agent -- --json` or `node scripts/verify-all.mjs --json` to pipe stdout directly to a JSON parser), `--skip-e2e`, `--keep-temp` (preserve OS temp export directories), and `--continue-on-error` (run all stages before exiting non-zero). No live DeepSeek API calls are required.
+
+You can also run individual checks directly:
+
 ```sh
 npm run build
 npm run typecheck
@@ -124,6 +138,17 @@ npm run test:e2e
 ```
 
 Playwright starts the Studio editor automatically when it is unavailable on port `5173`. Previous results are recorded in the [test report](./TEST_REPORT.md).
+
+### Headless browser on Linux servers (no sudo, no desktop)
+
+On a bare Ubuntu/Debian server the Playwright Chromium build often fails to launch (missing `libatk`, no fonts). Run the idempotent, root-free setup once:
+
+```sh
+bash scripts/setup-linux-browser.sh
+```
+
+It installs Microsoft Edge, any missing shared libraries (via `apt-get download`) and fonts under `~/.local/{edge,edge-libs,edge-fonts}`, skipping anything that already works. [playwright.config.ts](./playwright.config.ts) picks the browser in this order: `PLAYWRIGHT_BROWSER_PATH`, the user-local Edge, `/opt/microsoft/msedge/msedge`, Windows Edge, then Playwright's bundled Chromium. The library and font environment is applied only when those local directories exist, so Windows and macOS are unaffected. Limitation: the script supports Linux x86_64 only.
+
 
 ## Documentation
 

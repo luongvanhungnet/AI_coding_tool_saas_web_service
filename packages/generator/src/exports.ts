@@ -1,6 +1,13 @@
 import JSZip from 'jszip';
-import { demoMediaFiles, Project, projectToCommandText, stripSecrets } from '@templateforge/core';
-import { collectUsedTemplateIds, generateAppFiles } from './generate.js';
+import { demoMediaFiles, Project, projectToCommandText } from '@templateforge/core';
+import {
+  canonicalizeJsonValue,
+  collectUsedTemplateIds,
+  generateAppFiles,
+  normalizeProjectForGeneration,
+  resolveDeterministicTimestamp,
+  sortFileMap,
+} from './generate.js';
 import { isEcommerceStorefrontProject } from './emitters/supportContracts.js';
 import {
   buildPoliciesJson,
@@ -13,18 +20,39 @@ import { generateVnpayPaymentModule } from './vnpay.js';
 import { generateStoreSeoModule, hasEcommerceProductCatalog } from './emitters/storeSeo.js';
 import { buildServerSecurityModule } from './storeSecurity.js';
 import { GENERATED_SALES_SERVER_MJS } from './salesServerTemplate.js';
+import { emitOpenApiSpecJson } from './emitters/openApiEmitter.js';
+
+export {
+  emitOpenApiSpecJson,
+  generateOpenApiSpec,
+  resolveOpenApiModuleFlags,
+  type OpenApiDocument,
+  type OpenApiModuleFlags,
+} from './emitters/openApiEmitter.js';
+
+const MIN_DOS_ZIP_EPOCH_MS = Date.UTC(1980, 0, 1, 0, 0, 0);
+
+function resolveDeterministicZipDate(project: Pick<Project, 'updatedAt' | 'createdAt'>): Date {
+  const iso = resolveDeterministicTimestamp(project);
+  const parsed = Date.parse(iso);
+  if (Number.isFinite(parsed)) {
+    return new Date(Math.max(parsed, MIN_DOS_ZIP_EPOCH_MS));
+  }
+  return new Date(MIN_DOS_ZIP_EPOCH_MS);
+}
 
 async function fetchDemoMedia(project: Project): Promise<Array<[string, ArrayBuffer]>> {
-  return Promise.all(demoMediaFiles(project).map(async file => {
+  const mediaFiles = [...demoMediaFiles(project)].sort();
+  return Promise.all(mediaFiles.map(async file => {
     const response = await fetch('/demo-media/' + file);
     if (!response.ok) throw new Error('Could not include demo media ' + file);
     return ['public/demo-media/' + file, await response.arrayBuffer()];
   }));
 }
 
-async function addDemoMedia(zip: JSZip, project: Project): Promise<void> {
+async function addDemoMedia(zip: JSZip, project: Project, date: Date): Promise<void> {
   for (const [file, bytes] of await fetchDemoMedia(project)) {
-    zip.file(file, bytes, { compression: 'STORE' });
+    zip.file(file, bytes, { compression: 'STORE', date, createFolders: false });
   }
 }
 
@@ -38,29 +66,629 @@ export async function generateBuildAgentFiles(project: Project): Promise<Record<
     }
     files[file] = btoa(binary);
   }
-  return files;
+  return sortFileMap(files);
 }
 
 export async function generateSourceZip(project: Project): Promise<Uint8Array> {
   const { files } = generateAppFiles(project);
+  const zipDate = resolveDeterministicZipDate(project);
   const zip = new JSZip();
   for (const [relPath, content] of Object.entries(files)) {
-    zip.file(relPath, content);
+    zip.file(relPath, content, { date: zipDate, createFolders: false });
   }
-  await addDemoMedia(zip, project);
+  await addDemoMedia(zip, project, zipDate);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
 export function exportProjectJson(project: Project): string {
-  return JSON.stringify(stripSecrets(project), null, 2);
+  return JSON.stringify(normalizeProjectForGeneration(project), null, 2);
 }
 
 export function exportCommandTxt(project: Project): string {
-  return projectToCommandText(stripSecrets(project));
+  return projectToCommandText(normalizeProjectForGeneration(project));
+}
+
+function buildServerMigrationsModule(): string {
+  return `import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export function computeMigrationChecksum(sql) {
+  return crypto.createHash('sha256').update(String(sql), 'utf8').digest('hex');
+}
+
+export function listMigrationFiles(migrationsDir) {
+  if (!migrationsDir || !fs.existsSync(migrationsDir) || !fs.statSync(migrationsDir).isDirectory()) {
+    throw new Error(\`Migrations directory not found: \${migrationsDir}\`);
+  }
+  return fs
+    .readdirSync(migrationsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.sql'))
+    .map((entry) => entry.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .map((id) => ({ id, filePath: path.join(migrationsDir, id) }));
+}
+
+export function ensureMigrationsTable(db) {
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+  db.exec(\`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY,
+      checksum TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  \`);
+}
+
+export function getAppliedMigrations(db) {
+  ensureMigrationsTable(db);
+  return db.prepare('SELECT id, checksum, applied_at FROM schema_migrations ORDER BY id ASC').all();
+}
+
+export function runMigrations({ db, migrationsDir, now = () => new Date().toISOString() }) {
+  if (!db) {
+    throw new Error('Database handle is required to run migrations.');
+  }
+  ensureMigrationsTable(db);
+
+  const files = listMigrationFiles(migrationsDir);
+  const existingRows = db
+    .prepare('SELECT id, checksum, applied_at FROM schema_migrations ORDER BY id ASC')
+    .all();
+  const appliedMap = new Map(existingRows.map((row) => [String(row.id), row]));
+
+  const loaded = files.map(({ id, filePath }) => {
+    const sql = fs.readFileSync(filePath, 'utf8');
+    const checksum = computeMigrationChecksum(sql);
+    return { id, filePath, sql, checksum };
+  });
+
+  for (const item of loaded) {
+    const existing = appliedMap.get(item.id);
+    if (existing && String(existing.checksum) !== item.checksum) {
+      throw new Error(
+        \`Migration checksum mismatch for "\${item.id}": expected \${existing.checksum}, got \${item.checksum}. Refusing to start.\`,
+      );
+    }
+  }
+
+  const insertStmt = db.prepare(
+    'INSERT INTO schema_migrations (id, checksum, applied_at) VALUES (?, ?, ?)',
+  );
+  const applied = [];
+  const skipped = [];
+
+  for (const item of loaded) {
+    if (appliedMap.has(item.id)) {
+      skipped.push(item.id);
+      continue;
+    }
+
+    let inTx = false;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      inTx = true;
+      db.exec(item.sql);
+      const appliedAt = String(now());
+      insertStmt.run(item.id, item.checksum, appliedAt);
+      db.exec('COMMIT');
+      inTx = false;
+      applied.push(item.id);
+      appliedMap.set(item.id, { id: item.id, checksum: item.checksum, applied_at: appliedAt });
+    } catch (err) {
+      if (inTx) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore rollback error
+        }
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(\`Failed to apply migration "\${item.id}": \${detail}\`, { cause: err });
+    }
+  }
+
+  return {
+    applied,
+    skipped,
+    totalApplied: appliedMap.size,
+  };
+}
+`;
+}
+
+function buildBackupScript(): string {
+  return `import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_APP_ROOT = path.resolve(__dirname, '..');
+
+function canonicalizePath(targetPath) {
+  const pending = [];
+  let current = path.resolve(targetPath);
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    pending.unshift(path.basename(current));
+    current = parent;
+  }
+  const base = fs.existsSync(current) ? fs.realpathSync(current) : current;
+  return pending.length > 0 ? path.join(base, ...pending) : base;
+}
+
+export function resolveSafePath(appRoot, rawInput, label, { allowRoot = false } = {}) {
+  if (typeof rawInput !== 'string' || !rawInput.trim()) {
+    throw new Error(\`Invalid \${label}: path must be a non-empty string.\`);
+  }
+  if (rawInput.includes('\\0')) {
+    throw new Error(\`Invalid \${label}: null byte detected in path.\`);
+  }
+  const segments = rawInput.split(/[\\\\/]+/);
+  if (segments.includes('..')) {
+    throw new Error(\`Refusing path traversal in \${label}: "\${rawInput}"\`);
+  }
+
+  const rootReal = fs.realpathSync(path.resolve(appRoot));
+  const candidate = path.isAbsolute(rawInput)
+    ? path.resolve(rawInput)
+    : path.resolve(rootReal, rawInput);
+  const canonical = canonicalizePath(candidate);
+  const rel = path.relative(rootReal, canonical);
+  if ((!allowRoot && rel === '') || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(\`Refusing path outside application root in \${label}: "\${rawInput}"\`);
+  }
+  return canonical;
+}
+
+export function computeFileSha256(filePath) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(65536);
+    while (true) {
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead <= 0) break;
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+function parseCliArgs(argv) {
+  const opts = {
+    outDir: 'backups',
+    dbPath: path.join('server', 'app-data.sqlite'),
+    json: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--json') {
+      opts.json = true;
+    } else if (arg === '--out' || arg === '--out-dir' || arg === '--outDir') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) throw new Error(\`Missing value for \${arg}\`);
+      opts.outDir = next;
+      i += 1;
+    } else if (arg.startsWith('--out=')) {
+      opts.outDir = arg.slice('--out='.length);
+    } else if (arg.startsWith('--out-dir=')) {
+      opts.outDir = arg.slice('--out-dir='.length);
+    } else if (arg.startsWith('--outDir=')) {
+      opts.outDir = arg.slice('--outDir='.length);
+    } else if (arg === '--db') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) throw new Error('Missing value for --db');
+      opts.dbPath = next;
+      i += 1;
+    } else if (arg.startsWith('--db=')) {
+      opts.dbPath = arg.slice('--db='.length);
+    } else if (arg === '--help' || arg === '-h') {
+      console.log('Usage: node scripts/backup.mjs [--out <dir>] [--db <sqlite-path>] [--json]');
+      process.exit(0);
+    } else {
+      throw new Error(\`Unknown argument: \${arg}\`);
+    }
+  }
+  return opts;
+}
+
+export function runBackup({
+  appRoot = DEFAULT_APP_ROOT,
+  outDir = 'backups',
+  dbPath = path.join('server', 'app-data.sqlite'),
+  now = () => new Date(),
+} = {}) {
+  const safeDbPath = resolveSafePath(appRoot, dbPath, '--db');
+  if (!fs.existsSync(safeDbPath) || !fs.statSync(safeDbPath).isFile()) {
+    throw new Error(\`Source SQLite database not found: \${safeDbPath}\`);
+  }
+
+  const safeOutDir = resolveSafePath(appRoot, outDir, '--out');
+  fs.mkdirSync(safeOutDir, { recursive: true });
+  const verifiedOutDir = resolveSafePath(appRoot, safeOutDir, '--out');
+
+  const timestamp = now().toISOString().replace(/[:.]/g, '-');
+  let baseName = \`store-\${timestamp}.sqlite\`;
+  let backupFile = path.join(verifiedOutDir, baseName);
+  let suffix = 1;
+  while (fs.existsSync(backupFile) || fs.existsSync(\`\${backupFile}.sha256\`)) {
+    baseName = \`store-\${timestamp}-\${suffix}.sqlite\`;
+    backupFile = path.join(verifiedOutDir, baseName);
+    suffix += 1;
+  }
+
+  const checksumFile = \`\${backupFile}.sha256\`;
+  const tmpToken = \`\${process.pid}-\${crypto.randomBytes(6).toString('hex')}\`;
+  const tmpSqlite = path.join(verifiedOutDir, \`.backup-\${tmpToken}.tmp.sqlite\`);
+  const tmpChecksum = path.join(verifiedOutDir, \`.backup-\${tmpToken}.tmp.sha256\`);
+
+  let sourceDb = null;
+  let verifyDb = null;
+  try {
+    sourceDb = new DatabaseSync(safeDbPath);
+    sourceDb.exec('PRAGMA busy_timeout = 5000;');
+    sourceDb.prepare('VACUUM INTO ?').run(tmpSqlite);
+    sourceDb.close();
+    sourceDb = null;
+
+    verifyDb = new DatabaseSync(tmpSqlite, { readOnly: true });
+    const checkRow = verifyDb.prepare('PRAGMA quick_check;').get();
+    verifyDb.close();
+    verifyDb = null;
+    if (!checkRow || String(checkRow.quick_check).toLowerCase() !== 'ok') {
+      throw new Error('Generated SQLite backup failed PRAGMA quick_check.');
+    }
+
+    const sha256 = computeFileSha256(tmpSqlite);
+    const bytes = fs.statSync(tmpSqlite).size;
+
+    fs.renameSync(tmpSqlite, backupFile);
+    fs.writeFileSync(tmpChecksum, \`\${sha256}  \${baseName}\\n\`, 'utf8');
+    fs.renameSync(tmpChecksum, checksumFile);
+
+    return {
+      ok: true,
+      backupFile,
+      checksumFile,
+      fileName: baseName,
+      sha256,
+      bytes,
+      timestamp,
+    };
+  } catch (err) {
+    if (sourceDb) {
+      try { sourceDb.close(); } catch {}
+    }
+    if (verifyDb) {
+      try { verifyDb.close(); } catch {}
+    }
+    try { fs.rmSync(tmpSqlite, { force: true }); } catch {}
+    try { fs.rmSync(tmpChecksum, { force: true }); } catch {}
+    throw err;
+  }
+}
+
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  }
+})();
+if (isMain) {
+  try {
+    const cli = parseCliArgs(process.argv.slice(2));
+    const result = runBackup({ outDir: cli.outDir, dbPath: cli.dbPath });
+    if (cli.json) {
+      console.log(JSON.stringify(result));
+    } else {
+      console.log(\`Backup created: \${result.backupFile}\`);
+      console.log(\`SHA-256: \${result.sha256} (\${result.checksumFile})\`);
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(\`Backup failed: \${message}\`);
+    process.exit(1);
+  }
+}
+`;
+}
+
+function buildRestoreScript(): string {
+  return `import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_APP_ROOT = path.resolve(__dirname, '..');
+
+function canonicalizePath(targetPath) {
+  const pending = [];
+  let current = path.resolve(targetPath);
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    pending.unshift(path.basename(current));
+    current = parent;
+  }
+  const base = fs.existsSync(current) ? fs.realpathSync(current) : current;
+  return pending.length > 0 ? path.join(base, ...pending) : base;
+}
+
+export function resolveSafePath(appRoot, rawInput, label) {
+  if (typeof rawInput !== 'string' || !rawInput.trim()) {
+    throw new Error(\`Invalid \${label}: path must be a non-empty string.\`);
+  }
+  if (rawInput.includes('\\0')) {
+    throw new Error(\`Invalid \${label}: null byte detected in path.\`);
+  }
+  const segments = rawInput.split(/[\\\\/]+/);
+  if (segments.includes('..')) {
+    throw new Error(\`Refusing path traversal in \${label}: "\${rawInput}"\`);
+  }
+
+  const rootReal = fs.realpathSync(path.resolve(appRoot));
+  const candidate = path.isAbsolute(rawInput)
+    ? path.resolve(rawInput)
+    : path.resolve(rootReal, rawInput);
+  const canonical = canonicalizePath(candidate);
+  const rel = path.relative(rootReal, canonical);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(\`Refusing path outside application root in \${label}: "\${rawInput}"\`);
+  }
+  return canonical;
+}
+
+export function computeFileSha256(filePath) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(65536);
+    while (true) {
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead <= 0) break;
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+export function parseChecksumFile(content, expectedFileName) {
+  const lines = String(content || '')
+    .split(/\\r?\\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) {
+    throw new Error('Checksum file is empty.');
+  }
+  const match = /^([a-fA-F0-9]{64})(?:[ \\t]+\\*?(.+))?$/.exec(lines[0]);
+  if (!match) {
+    throw new Error('Malformed SHA-256 checksum file.');
+  }
+  const expectedHash = match[1].toLowerCase();
+  const listedName = match[2] ? match[2].trim() : null;
+  if (listedName) {
+    if (listedName.includes('/') || listedName.includes('\\\\') || listedName.includes('..')) {
+      throw new Error(\`Invalid filename in checksum file: "\${listedName}"\`);
+    }
+    if (listedName !== expectedFileName) {
+      throw new Error(
+        \`Checksum filename mismatch: expected "\${expectedFileName}", found "\${listedName}". Refusing to restore.\`,
+      );
+    }
+  }
+  return expectedHash;
+}
+
+function parseCliArgs(argv) {
+  const opts = {
+    from: '',
+    dbPath: path.join('server', 'app-data.sqlite'),
+    json: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--json') {
+      opts.json = true;
+    } else if (arg === '--from') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) throw new Error('Missing value for --from');
+      opts.from = next;
+      i += 1;
+    } else if (arg.startsWith('--from=')) {
+      opts.from = arg.slice('--from='.length);
+    } else if (arg === '--db') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) throw new Error('Missing value for --db');
+      opts.dbPath = next;
+      i += 1;
+    } else if (arg.startsWith('--db=')) {
+      opts.dbPath = arg.slice('--db='.length);
+    } else if (arg === '--help' || arg === '-h') {
+      console.log('Usage: node scripts/restore.mjs --from <backup.sqlite> [--db <target-sqlite>] [--json]');
+      process.exit(0);
+    } else {
+      throw new Error(\`Unknown argument: \${arg}\`);
+    }
+  }
+  if (!opts.from) {
+    throw new Error('Missing required argument: --from <backup.sqlite>');
+  }
+  return opts;
+}
+
+export function runRestore({
+  appRoot = DEFAULT_APP_ROOT,
+  from,
+  dbPath = path.join('server', 'app-data.sqlite'),
+} = {}) {
+  const safeBackupPath = resolveSafePath(appRoot, from, '--from');
+  if (!safeBackupPath.toLowerCase().endsWith('.sqlite')) {
+    throw new Error(\`Backup file must have a .sqlite extension: "\${from}"\`);
+  }
+  if (!fs.existsSync(safeBackupPath) || !fs.statSync(safeBackupPath).isFile()) {
+    throw new Error(\`Backup SQLite file not found: \${safeBackupPath}\`);
+  }
+
+  const safeTargetPath = resolveSafePath(appRoot, dbPath, '--db');
+  if (safeBackupPath === safeTargetPath) {
+    throw new Error('Refusing to restore a database onto itself.');
+  }
+
+  const rawChecksumPath = \`\${from}.sha256\`;
+  const safeChecksumPath = resolveSafePath(appRoot, rawChecksumPath, 'checksum file');
+  if (!fs.existsSync(safeChecksumPath) || !fs.statSync(safeChecksumPath).isFile()) {
+    throw new Error(\`Missing required SHA-256 checksum file: \${safeChecksumPath}. Refusing to restore.\`);
+  }
+
+  const expectedHash = parseChecksumFile(
+    fs.readFileSync(safeChecksumPath, 'utf8'),
+    path.basename(safeBackupPath),
+  );
+  const actualHash = computeFileSha256(safeBackupPath);
+  const expectedBuf = Buffer.from(expectedHash, 'hex');
+  const actualBuf = Buffer.from(actualHash, 'hex');
+  if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+    throw new Error(
+      \`SHA-256 checksum mismatch for "\${path.basename(safeBackupPath)}": expected \${expectedHash}, got \${actualHash}. Refusing to restore.\`,
+    );
+  }
+
+  let verifyBackupDb = null;
+  try {
+    verifyBackupDb = new DatabaseSync(safeBackupPath, { readOnly: true });
+    const integrity = verifyBackupDb.prepare('PRAGMA integrity_check;').all();
+    verifyBackupDb.close();
+    verifyBackupDb = null;
+    if (
+      integrity.length !== 1 ||
+      String(integrity[0]?.integrity_check || '').toLowerCase() !== 'ok'
+    ) {
+      throw new Error('Backup SQLite file failed PRAGMA integrity_check. Refusing to restore.');
+    }
+  } catch (err) {
+    if (verifyBackupDb) {
+      try { verifyBackupDb.close(); } catch {}
+    }
+    throw err;
+  }
+
+  const targetDir = path.dirname(safeTargetPath);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const token = \`\${process.pid}-\${crypto.randomBytes(6).toString('hex')}\`;
+  const stagedPath = path.join(targetDir, \`.restore-\${token}.tmp.sqlite\`);
+  const preRestorePath = \`\${safeTargetPath}.pre-restore.bak\`;
+  const preRestoreTmp = path.join(targetDir, \`.pre-restore-\${token}.tmp.bak\`);
+
+  let previousDb = null;
+  let restoredDb = null;
+  let createdPreRestoreBackup = false;
+  try {
+    fs.copyFileSync(safeBackupPath, stagedPath);
+    const stagedHash = computeFileSha256(stagedPath);
+    if (stagedHash !== expectedHash) {
+      throw new Error('Staged backup copy checksum verification failed. Refusing to restore.');
+    }
+
+    if (fs.existsSync(safeTargetPath) && fs.statSync(safeTargetPath).isFile()) {
+      let vacuumBackedUp = false;
+      try {
+        previousDb = new DatabaseSync(safeTargetPath);
+        previousDb.exec('PRAGMA busy_timeout = 5000;');
+        previousDb.prepare('VACUUM INTO ?').run(preRestoreTmp);
+        previousDb.close();
+        previousDb = null;
+        vacuumBackedUp = true;
+      } catch {
+        if (previousDb) {
+          try { previousDb.close(); } catch {}
+          previousDb = null;
+        }
+        try { fs.rmSync(preRestoreTmp, { force: true }); } catch {}
+      }
+      if (!vacuumBackedUp) {
+        fs.copyFileSync(safeTargetPath, preRestoreTmp);
+      }
+      fs.renameSync(preRestoreTmp, preRestorePath);
+      createdPreRestoreBackup = true;
+    }
+
+    fs.renameSync(stagedPath, safeTargetPath);
+    fs.rmSync(\`\${safeTargetPath}-wal\`, { force: true });
+    fs.rmSync(\`\${safeTargetPath}-shm\`, { force: true });
+
+    restoredDb = new DatabaseSync(safeTargetPath, { readOnly: true });
+    const postCheck = restoredDb.prepare('PRAGMA quick_check;').get();
+    restoredDb.close();
+    restoredDb = null;
+    if (!postCheck || String(postCheck.quick_check).toLowerCase() !== 'ok') {
+      throw new Error('Restored SQLite database failed post-restore PRAGMA quick_check.');
+    }
+
+    return {
+      ok: true,
+      restoredFrom: safeBackupPath,
+      targetDb: safeTargetPath,
+      preRestoreBackup: createdPreRestoreBackup ? preRestorePath : null,
+      sha256: actualHash,
+    };
+  } catch (err) {
+    if (previousDb) {
+      try { previousDb.close(); } catch {}
+    }
+    if (restoredDb) {
+      try { restoredDb.close(); } catch {}
+    }
+    try { fs.rmSync(stagedPath, { force: true }); } catch {}
+    try { fs.rmSync(preRestoreTmp, { force: true }); } catch {}
+    throw err;
+  }
+}
+
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  }
+})();
+if (isMain) {
+  try {
+    const cli = parseCliArgs(process.argv.slice(2));
+    const result = runRestore({ from: cli.from, dbPath: cli.dbPath });
+    if (cli.json) {
+      console.log(JSON.stringify(result));
+    } else {
+      console.log(\`Restored database: \${result.targetDb}\`);
+      console.log(\`Verified SHA-256: \${result.sha256}\`);
+      if (result.preRestoreBackup) {
+        console.log(\`Previous DB saved to: \${result.preRestoreBackup}\`);
+      }
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(\`Restore failed: \${message}\`);
+    process.exit(1);
+  }
+}
+`;
 }
 
 export function generateFullStackBundle(rawProject: Project): Record<string, string> {
-  const project = stripSecrets(rawProject);
+  const project = normalizeProjectForGeneration(rawProject);
+  const deterministicUpdatedAt = resolveDeterministicTimestamp(project);
   const hasSeo = hasEcommerceProductCatalog(project);
   const base = generateAppFiles(project, { productSeo: hasSeo }).files;
   if (hasSeo) {
@@ -68,7 +696,7 @@ export function generateFullStackBundle(rawProject: Project): Record<string, str
     base['.env.example'] += '\n# Public origin for product canonical URLs and sitemap\nSITE_URL=\n';
   }
   base['server/security.mjs'] = buildServerSecurityModule();
-  base['.env.example'] += '\n# Production storefront security\nSTORE_ADMIN_EMAIL=\nSTORE_ADMIN_PASSWORD=\n# NODE_ENV=production\n# STOREFRONT_ORIGIN=https://shop.example\n# TRUST_PROXY_LOOPBACK=false\n';
+  base['.env.example'] += '\n# Production storefront security & structured logging\nSTORE_ADMIN_EMAIL=\nSTORE_ADMIN_PASSWORD=\n# NODE_ENV=production\n# STOREFRONT_ORIGIN=https://shop.example\n# TRUST_PROXY_LOOPBACK=false\n# LOG_LEVEL=info\n';
   base['server/vnpay.mjs'] = generateVnpayPaymentModule();
   base['.env.example'] += '\n# VNPay Hosted Checkout (optional, VND stores only)\nVNPAY_TMN_CODE=\nVNPAY_HASH_SECRET=\nVNPAY_PAYMENT_URL=https://sandbox.vnpayment.vn/paymentv2/vpcpay.html\nVNPAY_RETURN_URL=http://127.0.0.1:4000/api/payments/vnpay/return\n';
   base['.gitignore'] = 'node_modules/\ndist/\n.env\n.env.*\n!.env.example\nserver/.server-secret\nserver/*.sqlite*\nbackups/\n';
@@ -81,12 +709,18 @@ export function generateFullStackBundle(rawProject: Project): Record<string, str
 
   try {
     const pkg = JSON.parse(base['package.json']);
-    pkg.scripts = {
+    pkg.scripts = canonicalizeJsonValue({
       ...pkg.scripts,
       'dev:api': 'node server/index.mjs',
+      migrate: 'node server/index.mjs --migrate-only',
+      backup: 'node scripts/backup.mjs',
+      restore: 'node scripts/restore.mjs',
       'start:fullstack': 'npm run build && node server/index.mjs',
-    };
-    pkg.dependencies.fastify = '^5.2.1';
+    });
+    pkg.dependencies = canonicalizeJsonValue({
+      ...pkg.dependencies,
+      fastify: '^5.2.1',
+    });
     base['package.json'] = JSON.stringify(pkg, null, 2);
     const lock = JSON.parse(base['package-lock.json']);
     lock.packages[''].dependencies = pkg.dependencies;
@@ -100,7 +734,7 @@ export function generateFullStackBundle(rawProject: Project): Record<string, str
       name: `${project.id}-server`,
       version: '1.0.0',
       type: 'module',
-      scripts: { start: 'node index.mjs' },
+      scripts: { start: 'node index.mjs', migrate: 'node index.mjs --migrate-only' },
       dependencies: { fastify: '^5.2.1' },
     },
     null,
@@ -111,6 +745,10 @@ export function generateFullStackBundle(rawProject: Project): Record<string, str
   base['start.bat'] = `@echo off\r\necho Starting Full-Stack Store...\r\nif not exist node_modules call npm install\r\nif not exist dist call npm run build\r\nnode server/index.mjs\r\n`;
   base['build.bat'] = `@echo off\r\necho Building ${project.name} Production Assets...\r\nif not exist node_modules call npm install\r\ncall npm run build\r\n`;
   base['backup.bat'] = `@echo off\r\nif not exist backups mkdir backups\r\nfor /f "tokens=1-3 delims=/ " %%a in ('date /t') do set dt=%%c-%%a-%%b\r\nif exist server\\app-data.sqlite copy /Y server\\app-data.sqlite "backups\\app-data-backup.sqlite"\r\ncopy /Y project.json "backups\\project-backup.json"\r\necho Backup completed in backups\\ directory.\r\n`;
+
+  // Cross-platform SQLite backup & restore scripts with SHA-256 integrity verification
+  base['scripts/backup.mjs'] = buildBackupScript();
+  base['scripts/restore.mjs'] = buildRestoreScript();
 
   // Structured backend & database migration files (Section 11 & 15.1)
   base['backend/database/migrations/001_init.sql'] = `-- SQLite E-Commerce Schema Migration (001_init.sql)
@@ -215,6 +853,7 @@ export const COMMERCE_ENDPOINTS = [
   'GET /api/orders/:id',
   'GET /api/admin/orders',
   'PATCH /api/admin/orders/:id/status',
+  'POST /api/admin/orders/expire',
   'GET /api/admin/analytics',
   'GET /api/flash-sales',
   'GET /api/server-time',
@@ -241,13 +880,33 @@ export const COMMERCE_ENDPOINTS = [
 
   if (hasEcommerceSupport) {
     base['backend/database/migrations/002_support.sql'] = SUPPORT_MIGRATION_SQL;
-    base['server/policies.json'] = buildPoliciesJson(project);
+    base['server/policies.json'] = buildPoliciesJson({
+      ...project,
+      updatedAt: deterministicUpdatedAt,
+    });
     base['server/support.mjs'] = SUPPORT_BACKEND_MJS;
   }
+
+  base['backend/database/migrations/003_order_lifecycle.sql'] = `-- SQLite Order Lifecycle & Atomic Restock Reconciliation Migration (003_order_lifecycle.sql)
+CREATE TABLE IF NOT EXISTS order_lifecycle (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'paid', 'processing', 'shipped', 'delivered', 'cancelled', 'expired', 'refunded')),
+  payment_method TEXT NOT NULL DEFAULT 'Cash on Delivery',
+  items_snapshot_json TEXT NOT NULL DEFAULT '[]',
+  expires_at TEXT,
+  restocked_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_lifecycle_status_expires
+  ON order_lifecycle (status, expires_at);
+`;
 
   base['frontend/README.md'] = `# Frontend Structure\n\nThe React + TypeScript + Vite frontend source is located in \`../src/\` and builds into \`../dist/\`.\n`;
 
   base['server/sales.mjs'] = GENERATED_SALES_SERVER_MJS;
+  base['server/migrations.mjs'] = buildServerMigrationsModule();
 
   base['server/index.mjs'] = `import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -255,6 +914,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import {
+  REQUEST_ID_HEADER,
+  resolveRequestId,
+  buildFastifyLoggerOptions,
+  checkDatabaseReadiness,
   isProductionEnv,
   resolveBodyLimit,
   loadAuthSecret,
@@ -278,16 +941,17 @@ import {
   isOrderOwner,
   canReadCollectionPublicly,
   isDedicatedStoreCollection,
-  isAllowedOrderStatus,
 } from './security.mjs';
 
 import { DatabaseSync } from 'node:sqlite';
+import { runMigrations } from './migrations.mjs';
 ${hasSeo ? "import { registerStoreSeo } from './seo.mjs';" : ''}
 import {
+  VNPAY_EXPIRY_MS,
   createPendingVnpayPayment, ensurePaymentsSchema, getPendingVnpayCheckoutPayload,
   getPublicPaymentConfig, readVnpayConfig, registerVnpayRoutes, resolveCheckoutPaymentMethod,
 } from './vnpay.mjs';
-import { aggregateCheckoutItems, createSalesService, registerSalesRoutes } from './sales.mjs';
+import { aggregateCheckoutItems, createSalesService, normalizeOrderStatus, registerSalesRoutes } from './sales.mjs';
 ${hasEcommerceSupport ? "import { createSupportChatService } from './support-chat.mjs';" : ''}
 ${hasEcommerceSupport ? "\nimport { registerSupportRoutes } from './support.mjs';" : ''}
 
@@ -295,6 +959,22 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
 const envPath = path.join(appRoot, '.env');
 if (fs.existsSync(envPath)) process.loadEnvFile(envPath);
+const migrateOnly = process.argv.includes('--migrate-only');
+const migrationsDir = path.join(appRoot, 'backend', 'database', 'migrations');
+const db = new DatabaseSync(path.join(__dirname, 'app-data.sqlite'));
+let migrationResult;
+try {
+  migrationResult = runMigrations({ db, migrationsDir });
+} catch (err) {
+  try { db.close(); } catch {}
+  throw err;
+}
+if (migrateOnly) {
+  db.close();
+  console.log(\`Migrations complete: applied=\${migrationResult.applied.length}, skipped=\${migrationResult.skipped.length}, total=\${migrationResult.totalApplied}\`);
+  process.exit(0);
+}
+
 const projectFile = path.join(appRoot, 'project.json');
 const paymentProject = JSON.parse(fs.readFileSync(projectFile, 'utf8'));
 const vnpayConfig = readVnpayConfig(process.env, paymentProject);
@@ -312,52 +992,12 @@ function fromMinorUnits(minor) {
 
 const AUTH_SECRET = loadAuthSecret({ secretFile });
 const app = Fastify({
-  logger: false,
+  logger: buildFastifyLoggerOptions({ env: process.env }),
+  requestIdHeader: false,
+  genReqId: (req) => resolveRequestId(req.headers?.[REQUEST_ID_HEADER]),
   bodyLimit: resolveBodyLimit(),
   trustProxy: process.env.TRUST_PROXY_LOOPBACK === 'true' ? 'loopback' : false,
 });
-const db = new DatabaseSync(path.join(__dirname, 'app-data.sqlite'));
-
-db.exec(\`
-  PRAGMA journal_mode = WAL;
-  PRAGMA busy_timeout = 5000;
-  CREATE TABLE IF NOT EXISTS records (
-    collection_id TEXT NOT NULL,
-    id TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (collection_id, id)
-  );
-  CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
-    role TEXT NOT NULL DEFAULT 'user',
-    salt TEXT NOT NULL,
-    hash TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS carts (
-    session_id TEXT NOT NULL,
-    item_id TEXT NOT NULL,
-    product_id TEXT NOT NULL,
-    quantity INTEGER NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (session_id, item_id)
-  );
-  CREATE TABLE IF NOT EXISTS idempotency_keys (
-    key TEXT PRIMARY KEY,
-    order_id TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS audit_logs (
-    id TEXT PRIMARY KEY,
-    actor_email TEXT NOT NULL,
-    action TEXT NOT NULL,
-    target_id TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
-\`);
 
 const sessionManager = createSessionManager({ db, secret: AUTH_SECRET });
 const rateLimiter = createRateLimiter();
@@ -368,8 +1008,12 @@ function verifyToken(header) {
   return user && isProductionEnv() && String(user.id).startsWith('usr_demo_') ? null : user;
 }
 
-app.setErrorHandler((error, _req, reply) => {
+app.setErrorHandler((error, req, reply) => {
+  reply.header(REQUEST_ID_HEADER, req.id);
   const status = error.statusCode >= 400 ? error.statusCode : 500;
+  if (status >= 500) {
+    req.log.error({ err: error, statusCode: status }, 'request failed');
+  }
   const message = status === 413 ? 'Payload too large.' : status >= 500 ? 'Internal server error.' : 'Invalid request.';
   return reply.status(status).send({ ok: false, error: message });
 });
@@ -479,9 +1123,13 @@ const salesService = createSalesService({
   db,
   getProduct: (id) => getColItem('products', id),
   listProducts: () => listCol('products'),
+  upsertProduct: (id, payload) => upsertCol('products', id, payload),
+  getOrder: (id) => getColItem('orders', id),
+  upsertOrder: (id, payload) => upsertCol('orders', id, payload),
   logAudit,
 });
 app.addHook('onRequest', async (req, reply) => {
+  reply.header(REQUEST_ID_HEADER, req.id);
   const isSensitive = req.url.startsWith('/api/');
   if (/^\\/(?:api|admin|account|cart)(?:\\/|$)/.test(req.url)) reply.header('X-Robots-Tag', 'noindex');
   const secHeaders = buildSecurityHeaders({
@@ -507,7 +1155,8 @@ app.addHook('onRequest', async (req, reply) => {
     reply.header('Access-Control-Allow-Origin', originEval.corsOrigin);
     reply.header('Vary', 'Origin');
     reply.header('Access-Control-Allow-Credentials', 'true');
-    reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Cart-Session, Idempotency-Key');
+    reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Cart-Session, Idempotency-Key, X-Request-Id');
+    reply.header('Access-Control-Expose-Headers', 'X-Request-Id');
     reply.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
   }
 
@@ -526,11 +1175,20 @@ app.addHook('onRequest', async (req, reply) => {
   }
 });
 
+app.addHook('onSend', async (req, reply, payload) => {
+  reply.header(REQUEST_ID_HEADER, req.id);
+  return payload;
+});
+
 registerSalesRoutes(app, { salesService, requireAdmin });
 ensurePaymentsSchema(db);
 registerVnpayRoutes(app, { db, distDir, getVnpayConfig: () => vnpayConfig, getColItem, upsertCol, logAudit, salesService });
 
 app.get('/api/health', async () => ({ ok: true, service: 'templateforge-fullstack-store' }));
+app.get('/api/health/ready', async (_req, reply) => {
+  const readiness = checkDatabaseReadiness(db);
+  return reply.status(readiness.statusCode).send(readiness.body);
+});
 ${hasEcommerceSupport ? `
 const supportChat = createSupportChatService({ docsDir: path.join(__dirname, 'support-docs') });
 app.post('/api/support-chat', { bodyLimit: 8192 }, async (req, reply) => {
@@ -934,6 +1592,18 @@ async function handleCheckout(req, reply) {
     for (const v of verified) {
       upsertCol('products', String(v.prod.id), { ...v.prod, [v.stockField]: v.remaining });
     }
+    const pendingExpiryEnv = Number(process.env.ORDER_PENDING_EXPIRY_MS);
+    const defaultPendingExpiryMs = Number.isInteger(pendingExpiryEnv) && pendingExpiryEnv > 0 ? pendingExpiryEnv : null;
+    const expiresAt = paymentSpec.isVnpay
+      ? new Date(nowMs + (defaultPendingExpiryMs || VNPAY_EXPIRY_MS)).toISOString()
+      : defaultPendingExpiryMs
+        ? new Date(nowMs + defaultPendingExpiryMs).toISOString()
+        : null;
+    const itemsSnapshot = verified.map((v) => ({
+      productId: String(v.prod.id),
+      quantity: Number(v.qty),
+      stockField: v.stockField === 'quantity' ? 'quantity' : 'stock',
+    }));
     const order = {
       id,
       orderNumber: 'ORD-' + crypto.randomBytes(3).toString('hex').toUpperCase(),
@@ -964,6 +1634,8 @@ async function handleCheckout(req, reply) {
       tax: fromMinorUnits(taxMinor),
       total: fromMinorUnits(totalMinor),
       status: initialStatus,
+      expiresAt,
+      restockedAt: null,
       createdAt: new Date(nowMs).toISOString().slice(0, 10),
     };
     const pendingPayment = paymentSpec.isVnpay
@@ -973,6 +1645,14 @@ async function handleCheckout(req, reply) {
       order.paymentStatus = 'Pending';
       order.paymentTxnRef = pendingPayment.payment.txnRef;
     }
+    salesService.registerOrderLifecycleInTx({
+      orderId: id,
+      status: initialStatus,
+      paymentMethod,
+      itemsSnapshot,
+      expiresAt,
+      nowMs,
+    });
     upsertCol('orders', id, order);
     if (idempKey) {
       db.prepare('INSERT INTO idempotency_keys (key, order_id, created_at) VALUES (?, ?, ?)').run(idempKey, id, new Date(nowMs).toISOString());
@@ -1020,22 +1700,61 @@ async function handleUpdateOrderStatus(req, reply) {
   if (!admin) return;
   const { id } = req.params;
   const { status } = req.body || {};
-  if (!status || !isAllowedOrderStatus(status)) {
+  if (!status || !normalizeOrderStatus(status)) {
     return reply.status(400).send({ ok: false, error: 'Invalid order status.' });
   }
-  const existing = getColItem('orders', id);
-  if (!existing) return reply.status(404).send({ ok: false, error: 'Order not found.' });
-  if (existing.paymentMethod === 'VNPay' && existing.paymentStatus === 'Pending' && status !== 'Pending') {
-    return reply.status(409).send({ ok: false, error: 'Await payment reconciliation before updating this order.' });
+  const res = salesService.transitionOrderStatus({
+    orderId: String(id),
+    toStatus: String(status),
+    actor: admin.email,
+  });
+  if (!res.ok) {
+    return reply.status(res.status || 409).send({
+      ok: false,
+      ...(res.code ? { code: res.code } : {}),
+      error: res.error,
+      ...(res.from !== undefined ? { from: res.from } : {}),
+      ...(res.to !== undefined ? { to: res.to } : {}),
+      ...(res.allowed !== undefined ? { allowed: res.allowed } : {}),
+    });
   }
-  const updated = { ...existing, status: String(status) };
-  upsertCol('orders', String(id), updated);
-  logAudit(admin.email, \`UPDATE_ORDER_STATUS:\${updated.status}\`, id);
-  return { ok: true, order: updated };
+  return { ok: true, order: res.order, restocked: res.restocked };
 }
 
 app.patch('/api/orders/:id/status', handleUpdateOrderStatus);
 app.patch('/api/admin/orders/:id/status', handleUpdateOrderStatus);
+
+app.post('/api/admin/orders/expire', async (req, reply) => {
+  const admin = requireAdmin(req, reply);
+  if (!admin) return;
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const nowMs = body.now !== undefined ? Date.parse(String(body.now)) : salesService.now();
+  if (!Number.isFinite(nowMs)) {
+    return reply.status(400).send({ ok: false, error: 'Invalid expiry timestamp.' });
+  }
+  if (body.orderId !== undefined && body.orderId !== null && String(body.orderId).trim() !== '') {
+    const res = salesService.transitionOrderStatus({
+      orderId: String(body.orderId).trim(),
+      toStatus: 'expired',
+      actor: admin.email,
+      auditAction: 'EXPIRE_ORDER',
+      nowMs,
+    });
+    if (!res.ok) {
+      return reply.status(res.status || 409).send({
+        ok: false,
+        ...(res.code ? { code: res.code } : {}),
+        error: res.error,
+        ...(res.from !== undefined ? { from: res.from } : {}),
+        ...(res.to !== undefined ? { to: res.to } : {}),
+        ...(res.allowed !== undefined ? { allowed: res.allowed } : {}),
+      });
+    }
+    return { ok: true, order: res.order, restocked: res.restocked };
+  }
+  const sweep = salesService.sweepExpiredOrders({ nowMs, actor: admin.email });
+  return { ok: true, ...sweep };
+});
 
 app.get('/api/admin/analytics', async (req, reply) => {
   if (!requireAdmin(req, reply)) return;
@@ -1049,7 +1768,7 @@ app.get('/api/admin/analytics', async (req, reply) => {
   for (const o of orders) {
     const st = String(o.status || 'Paid').toLowerCase();
     const tMinor = toMinorUnits(o.total);
-    if (st === 'cancelled' || st === 'refunded') cancelledOrders += 1;
+    if (st === 'cancelled' || st === 'refunded' || st === 'expired') cancelledOrders += 1;
     else if (st === 'pending') { pendingOrders += 1; pendingMinor += tMinor; }
     else { paidOrders += 1; actualMinor += tMinor; }
   }
@@ -1140,12 +1859,50 @@ app.setNotFoundHandler((req, reply) => {
   return reply.type(MIME[ext] || 'application/octet-stream').send(fs.readFileSync(filePath));
 });
 
-const port = Number(process.env.PORT || 4000);
-await app.listen({ port, host: process.env.HOST || '127.0.0.1' });
-console.log(\`Full-stack server listening on http://\${process.env.HOST || '127.0.0.1'}:\${port}\`);
+const sweepIntervalEnv = Number(process.env.ORDER_EXPIRY_SWEEP_INTERVAL_MS);
+const sweepIntervalMs =
+  Number.isFinite(sweepIntervalEnv) && sweepIntervalEnv >= 0 ? sweepIntervalEnv : 60_000;
+let sweepTimer = null;
+if (sweepIntervalMs > 0) {
+  sweepTimer = setInterval(() => {
+    try {
+      salesService.sweepExpiredOrders();
+    } catch {
+      // ignore background sweep errors if database is closing
+    }
+  }, sweepIntervalMs);
+  sweepTimer.unref();
+}
+app.addHook('onClose', async () => {
+  if (sweepTimer) {
+    clearInterval(sweepTimer);
+    sweepTimer = null;
+  }
+});
+
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  }
+})();
+if (isMain) {
+  const port = Number(process.env.PORT || 4000);
+  const host = process.env.HOST || '127.0.0.1';
+  await app.listen({ port, host });
+  app.log.info({ host, port, migrationsApplied: migrationResult.totalApplied }, 'Full-stack server listening');
+}
+
+export { app, db };
 `;
 
+  base['backend/openapi.json'] = emitOpenApiSpecJson(project);
+
   base['API_DOCS.md'] = `# Full-Stack E-Commerce REST API Reference — ${project.name}
+
+Machine-readable OpenAPI 3.1.0 specification: [\`backend/openapi.json\`](./backend/openapi.json)
 
 Start both frontend build & backend server:
 \`\`\`bash
@@ -1154,14 +1911,15 @@ npm run start:fullstack
 \`\`\`
 
 ## Endpoints
-- \`GET /api/health\` — Health status
+- \`GET /api/health\` — Liveness status
+- \`GET /api/health/ready\` — Readiness probe (verifies SQLite \`SELECT 1\` and applied migrations count; returns HTTP \`503\` if DB is unavailable)
 - \`GET /api/bootstrap\` — Hydrates products, coupons, reviews, and user orders
 - \`GET /api/products\` / \`GET /api/products/:id\`
 - \`POST /api/admin/products\` / \`PATCH /api/admin/products/:id\` / \`DELETE /api/admin/products/:id\` (Admin)
 - \`GET /api/categories\`
 - \`GET /api/cart\` / \`POST /api/cart/items\` / \`PATCH /api/cart/items/:id\` / \`DELETE /api/cart/items/:id\`
 - \`POST /api/checkout\` (and \`POST /api/orders\`) — Server-authoritative checkout with integer minor-unit pricing, coupon validation, idempotency duplicate protection, historical order item snapshot, and SQLite transaction stock deduction
-- \`GET /api/orders/:id\` / \`GET /api/admin/orders\` / \`PATCH /api/admin/orders/:id/status\`
+- \`GET /api/orders/:id\` / \`GET /api/admin/orders\` / \`PATCH /api/admin/orders/:id/status\` / \`POST /api/admin/orders/expire\`
 - \`GET /api/flash-sales\` / \`GET /api/server-time\`
 - \`GET /api/admin/flash-sales\` / \`GET /api/admin/flash-sales/:id\` / \`POST /api/admin/flash-sales\` / \`PATCH /api/admin/flash-sales/:id\` / \`DELETE /api/admin/flash-sales/:id\` (Admin)
 - \`GET /api/admin/analytics\` / \`GET /api/admin/audit-logs\`
@@ -1174,22 +1932,26 @@ npm run start:fullstack
 
   base['HOSTING_GUIDE.md'] = `# Hosting & Deployment Guide — ${project.name}
 
-## 1. Windows One-Click Startup
-Double-click \`start.bat\` or run \`npm run start:fullstack\`. Use \`backup.bat\` to back up \`server/app-data.sqlite\` and \`project.json\`.
+## 1. Startup, Backup & Restore
+- **Cross-platform (Linux / macOS / Windows)**: Run \`npm run start:fullstack\` to build and launch the store.
+- **Online SQLite backup (WAL-safe)**: Run \`npm run backup\` (or \`node scripts/backup.mjs --out backups\`) to create \`backups/store-<timestamp>.sqlite\` and its \`.sha256\` checksum.
+- **Verified restore**: Stop the server and run \`npm run restore -- --from backups/store-<timestamp>.sqlite\`. The script verifies the SHA-256 checksum, backs up the existing database to \`server/app-data.sqlite.pre-restore.bak\`, and atomically replaces the target database.
+- **Windows One-Click helpers**: Double-click \`start.bat\` or use \`backup.bat\` to copy \`server/app-data.sqlite\` and \`project.json\`.
 
 ## 2. Local Network & Public Internet Hosting (CGNAT Notice)
 \`server/index.mjs\` binds to \`127.0.0.1:4000\` by default. Set \`HOST=0.0.0.0\` to share on LAN Wi-Fi. Note that residential ISPs using **CGNAT** block direct router port-forwarding; use a VPS, Cloudflare Tunnel, or Tailscale Funnel with HTTPS for public traffic.
 `;
 
-  return base;
+  return sortFileMap(base);
 }
 
 export async function generateFullStackZip(project: Project): Promise<Uint8Array> {
   const files = generateFullStackBundle(project);
+  const zipDate = resolveDeterministicZipDate(project);
   const zip = new JSZip();
   for (const [relPath, content] of Object.entries(files)) {
-    zip.file(relPath, content);
+    zip.file(relPath, content, { date: zipDate, createFolders: false });
   }
-  await addDemoMedia(zip, project);
+  await addDemoMedia(zip, project, zipDate);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }

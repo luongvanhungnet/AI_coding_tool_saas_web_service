@@ -35,8 +35,8 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | :---: | --- | --- | --- | :---: | --- | :---: |
 | [x] | `T01` | Respect `.env` DeepSeek model/baseUrl & fix reasoning test budget | `apps/server` | P0 | — | `A` | `324dfa1` |
 | [x] | `T02` | Reasoning token accounting & JSON-mode recovery in AI planner | `apps/server`, `packages/core` | P0 | `T01` | `A2` | `d5a406d` |
-| [ ] | `T03` | DeepSeek retry/backoff, `AbortSignal` cancellation & quota fairness | `apps/server`, `apps/studio` | P1 | `T01` | `A2` |
-| [ ] | `T04` | Structured audit diffing & bounded verification feedback payload | `apps/server`, `packages/core` | P1 | `T02` | `A3` |
+| [x] | `T03` | DeepSeek retry/backoff, `AbortSignal` cancellation & quota fairness | `apps/server`, `apps/studio` | P1 | `T01` | `A2` | commit f6bf4c9, 26 server / 295 total |
+| [x] | `T04` | Structured audit diffing & bounded verification feedback payload | `apps/server`, `packages/core` | P1 | `T02` | `A3` | commit f6bf4c9, 5 projectAudit / 295 total |
 | [x] | `T05` | Ordered schema migration registry (`0.9.0` -> `1.0.0` -> `1.1.0`) | `packages/core` | P1 | — | `B` | (2567ad0, core 16 tests, 81 total) |
 | [x] | `T06` | Static DSL linter (`lintCommandScript`) & `compile-dsl --check` | `packages/core`, `scripts/` | P1 | — | `B` | commit a7bd313, 84 tests |
 | [x] | `T07` | Deterministic DSL round-trip for advanced e-commerce features | `packages/core` | P1 | `T06` | `B2` | commit af92dfc, 22 core tests / 87 total |
@@ -48,7 +48,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T13` | Order lifecycle state machine & atomic stock/quota reconciliation | `packages/generator` | P0 | `T09` | `C2` | commit f75248e, 9 sales+vnpay / 104 total |
 | [x] | `T14` | OpenAPI 3.1 contract emission & live route conformance tests | `packages/generator` | P2 | `T10`, `T13` | `C3` | commit 09769bf, 5 openApi / 109 total |
 | [x] | `T15` | Eliminate 1.46 MB Studio bundle bloat (replace `lucide-react` wildcard) | `packages/templates`, `apps/studio` | P1 | — | `D` | commit 619f86e, 5 templates / 110 total |
-| [ ] | `T16` | Automated Playwright accessibility & keyboard navigation suite | `apps/studio`, `tests/e2e` | P1 | — | `D` |
+| [x] | `T16` | Automated Playwright accessibility & keyboard navigation suite | `apps/studio`, `tests/e2e` | P1 | — | `D` | commit cbf4056, 6 a11y + 3 mvp / 14 e2e, 295 unit |
 | [x] | `T17` | 100-template render smoke test & Studio-vs-Generator parity audit | `packages/templates`, `packages/generator` | P1 | `T15` | `D2` | commit d4e6fce, 101 templates+generator / 200 total |
 | [x] | `T18` | IndexedDB versioned migration, quota recovery & export secret guard | `apps/studio` | P2 | `T05` | `D2` | commit 22d1879, 9 storage / 209 total |
 | [x] | `T19` | Cross-platform `build-agent` SDK detection, build queue & error codes | `apps/build-agent` | P1 | — | `E` | commit 5b2f703, 6 build-agent / 213 total |
@@ -60,7 +60,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T25` | Commerce coupon redemption caps, min-subtotal & CSV export hardening | `packages/core` | P1 | `T08` | `G2` | commit 83d492e, 15 sales / 56 core+sales / 236 total |
 | [x] | `T26` | AES-256-GCM key rotation & tamper/wrong-key error handling | `apps/server` | P1 | `T01` | `H` | commit 66ba46d, 19 server / 241 total |
 | [x] | `T27` | Relevant-template retriever determinism, alias boost & budget cap | `packages/core` | P1 | `T02` | `H` | commit 9e57af7, 45 core / 245 total |
-| [ ] | `T28` | Project audit oscillation & no-op repair loop detection | `apps/server`, `packages/core` | P1 | `T04` | `H2` |
+| [x] | `T28` | Project audit oscillation & no-op repair loop detection | `apps/server`, `packages/core` | P1 | `T04` | `H2` |
 | [x] | `T29` | Server demo catalog idempotency & `seed-demo-catalog --verify` | `apps/server`, `packages/core`, `scripts/` | P1 | — | `H` | commit 7bef5a9, 23 server / 249 total |
 | [x] | `T30` | Server body size limits, CORS allowlist & AI history pagination bounds | `apps/server` | P0 | `T26` | `H2` | commit 90f04d7, 26 server / 252 total |
 | [x] | `T31` | VNPay 2.1.0 IPN idempotency, `vnp_Amount` check & replay guard | `packages/generator` | P1 | `T13` | `I` | commit 7aa3abd, 6 vnpay / 253 total |
@@ -69,20 +69,20 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T34` | Auth companion PBKDF2 constant-time verify & session revocation | `packages/generator`, `packages/core` | P1 | `T10` | `I2` | commit fc36b72, 55 core+storeSecurity / 263 total |
 | [x] | `T35` | Deterministic `generateAppFiles()` hash & zero-placeholder-import audit | `packages/generator` | P2 | `T14`, `T33` | `I2` | commit ce1d0d0, 18 generator / 266 total |
 | [x] | `T36` | CompleteProject templates (`15` presets) schema & DSL lint suite | `packages/templates`, `packages/core` | P1 | `T15` | `J` | commit ee8132f, 107 templates / 282 total |
-| [ ] | `T37` | Studio store undo/redo, selection reset & dirty-state unit tests | `apps/studio` | P1 | `T18` | `J` |
-| [ ] | `T38` | Preview namespace isolation & store reset collision guard | `apps/studio` | P1 | — | `J` |
-| [ ] | `T39` | Safe download & ZIP export filename sanitization + secret guard | `apps/studio` | P1 | `T15` | `J2` |
-| [ ] | `T40` | DataManager & CommandEditor inline validation & CSV/JSON import guard | `apps/studio` | P2 | `T37` | `J2` |
-| [ ] | `T41` | Build-agent pairing token rotation, constant-time auth & lockout | `apps/build-agent` | P0 | `T19` | `K` |
-| [ ] | `T42` | Build-agent `realpath` symlink jail & workspace disk-quota cleanup | `apps/build-agent` | P1 | `T19` | `K` |
-| [ ] | `T43` | Build-agent local HTTP host SPA fallback, MIME types & clean shutdown | `apps/build-agent` | P1 | `T19` | `K` |
-| [ ] | `T44` | Build-agent job cancellation, log ring-buffer & stale-job recovery | `apps/build-agent` | P1 | `T19`, `T42` | `K2` |
-| [ ] | `T45` | Build-agent `/api/env` Android/JDK remediation contract & docs sync | `apps/build-agent`, root | P2 | `T41`, `T43` | `K2` |
-| [ ] | `T46` | Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean` | `scripts/` | P1 | `T20` | `L` |
-| [ ] | `T47` | Legacy 2D Game Studio (`server.js`) automated health & starter tests | root, `tests/` | P1 | — | `L` |
-| [ ] | `T48` | Examples DSL regression suite (`compile-dsl --check` + `openapi.json`) | `packages/generator`, `examples/` | P1 | — | `L` |
-| [ ] | `T49` | Docs & CLI flag consistency checker (`scripts/check-docs.mjs`) | `scripts/`, root | P2 | `T46` | `L2` |
-| [ ] | `T50` | Full release-readiness verification & `TEST_REPORT.md` / `CHANGELOG.md` sync | `scripts/`, root | P0 | `T20`, `T46`, `T48`, `T49` | `L2` |
+| [x] | `T37` | Studio store undo/redo, selection reset & dirty-state unit tests | `apps/studio` | P1 | `T18` | `J` | commit 0d37b3e, 8 store / 290 total |
+| [x] | `T38` | Preview namespace isolation & store reset collision guard | `apps/studio` | P1 | — | `J` | commit dd2c184, 12 storage / 293 total |
+| [x] | `T39` | Safe download & ZIP export filename sanitization + secret guard | `apps/studio` | P1 | `T15` | `J2` |
+| [x] | `T40` | DataManager & CommandEditor inline validation & CSV/JSON import guard | `apps/studio` | P2 | `T37` | `J2` |
+| [x] | `T41` | Build-agent pairing token rotation, constant-time auth & lockout | `apps/build-agent` | P0 | `T19` | `K` |
+| [x] | `T42` | Build-agent `realpath` symlink jail & workspace disk-quota cleanup | `apps/build-agent` | P1 | `T19` | `K` |
+| [x] | `T43` | Build-agent local HTTP host SPA fallback, MIME types & clean shutdown | `apps/build-agent` | P1 | `T19` | `K` |
+| [x] | `T44` | Build-agent job cancellation, log ring-buffer & stale-job recovery | `apps/build-agent` | P1 | `T19`, `T42` | `K2` |
+| [x] | `T45` | Build-agent `/api/env` Android/JDK remediation contract & docs sync | `apps/build-agent`, root | P2 | `T41`, `T43` | `K2` |
+| [x] | `T46` | Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean` | `scripts/` | P1 | `T20` | `L` |
+| [x] | `T47` | Legacy 2D Game Studio (`server.js`) automated health & starter tests | root, `tests/` | P1 | — | `L` |
+| [x] | `T48` | Examples DSL regression suite (`compile-dsl --check` + `openapi.json`) | `packages/generator`, `examples/` | P1 | — | `L` |
+| [x] | `T49` | Docs & CLI flag consistency checker (`scripts/check-docs.mjs`) | `scripts/`, root | P2 | `T46` | `L2` |
+| [x] | `T50` | Full release-readiness verification & `TEST_REPORT.md` / `CHANGELOG.md` sync | `scripts/`, root | P0 | `T20`, `T46`, `T48`, `T49` | `L2` |
 
 > **Parallelism Rule**: Tasks sharing no transitive `Depends On` edge and touching disjoint `Target Files` (e.g., `T01`, `T05`, `T06`, `T08`, `T09`, `T12`, `T15`, `T16`, `T19`) can be assigned simultaneously to parallel AI coding agents in separate worktrees.
 
@@ -141,7 +141,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T03 — DeepSeek retry/backoff, `AbortSignal` cancellation & quota fairness
+### [x] T03 — DeepSeek retry/backoff, `AbortSignal` cancellation & quota fairness — commit f6bf4c9, 26 server / 295 total pass
 - **Workspace**: `apps/server`, `apps/studio`
 - **Priority**: P1 | **Depends On**: `T01` | **Parallel Group**: `A2`
 - **Target Files**:
@@ -166,7 +166,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T04 — Structured audit diffing & bounded verification feedback payload
+### [x] T04 — Structured audit diffing & bounded verification feedback payload — commit f6bf4c9, 5 projectAudit / 295 total pass
 - **Workspace**: `apps/server`, `packages/core`
 - **Priority**: P1 | **Depends On**: `T02` | **Parallel Group**: `A3`
 - **Target Files**:
@@ -434,7 +434,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T16 — Automated Playwright accessibility & keyboard navigation suite
+### [x] T16 — Automated Playwright accessibility & keyboard navigation suite — commit cbf4056, 14 e2e / 295 unit tests pass (headless Edge 158, Ubuntu 26.04)
 - **Workspace**: `apps/studio`, `tests/e2e`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `D`
 - **Target Files**:
@@ -698,7 +698,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T28 — Project audit oscillation & no-op repair loop detection
+### [x] T28 — Project audit oscillation & no-op repair loop detection — commit 4fbeed9, 7 focused / 297 unit / 14 e2e pass
 - **Workspace**: `apps/server`, `packages/core`
 - **Priority**: P1 | **Depends On**: `T04` | **Parallel Group**: `H2`
 - **Target Files**:
@@ -883,7 +883,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T37 — Studio store undo/redo, selection reset & dirty-state unit tests
+### [x] T37 — Studio store undo/redo, selection reset & dirty-state unit tests — commit 0d37b3e, 8 store / 290 total pass
 - **Workspace**: `apps/studio`
 - **Priority**: P1 | **Depends On**: `T18` | **Parallel Group**: `J`
 - **Target Files**:
@@ -903,7 +903,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T38 — Preview namespace isolation & store reset collision guard
+### [x] T38 — Preview namespace isolation & store reset collision guard — commit dd2c184, 12 storage / 293 total pass
 - **Workspace**: `apps/studio`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `J`
 - **Target Files**:
@@ -922,7 +922,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T39 — Safe download & ZIP export filename sanitization + secret guard
+### [x] T39 — Safe download & ZIP export filename sanitization + secret guard — commit 863aa27, 14 focused / 303 unit / 14 e2e pass
 - **Workspace**: `apps/studio`
 - **Priority**: P1 | **Depends On**: `T15` | **Parallel Group**: `J2`
 - **Target Files**:
@@ -942,7 +942,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T40 — DataManager & CommandEditor inline validation & CSV/JSON import guard
+### [x] T40 — DataManager & CommandEditor inline validation & CSV/JSON import guard — commit 18eeaf0, 10 focused / 303 unit / 14 e2e pass
 - **Workspace**: `apps/studio`
 - **Priority**: P2 | **Depends On**: `T37` | **Parallel Group**: `J2`
 - **Target Files**:
@@ -964,7 +964,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ## Track K: Build Agent, Packaging & Local Hosting (`apps/build-agent`)
 
-### [ ] T41 — Build-agent pairing token rotation, constant-time auth & lockout
+### [x] T41 — Build-agent pairing token rotation, constant-time auth & lockout — commit 81b0581, 8 focused / 303 unit pass
 - **Workspace**: `apps/build-agent`
 - **Priority**: P0 | **Depends On**: `T19` | **Parallel Group**: `K`
 - **Target Files**:
@@ -984,7 +984,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T42 — Build-agent `realpath` symlink jail & workspace disk-quota cleanup
+### [x] T42 — Build-agent `realpath` symlink jail & workspace disk-quota cleanup — commit 2ed15cb, 9 focused / 303 unit pass
 - **Workspace**: `apps/build-agent`
 - **Priority**: P1 | **Depends On**: `T19` | **Parallel Group**: `K`
 - **Target Files**:
@@ -1003,7 +1003,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T43 — Build-agent local HTTP host SPA fallback, MIME types & clean shutdown
+### [x] T43 — Build-agent local HTTP host SPA fallback, MIME types & clean shutdown — commit 80c6376, 10 focused / 303 unit pass
 - **Workspace**: `apps/build-agent`
 - **Priority**: P1 | **Depends On**: `T19` | **Parallel Group**: `K`
 - **Target Files**:
@@ -1022,7 +1022,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T44 — Build-agent job cancellation, log ring-buffer & stale-job recovery
+### [x] T44 — Build-agent job cancellation, log ring-buffer & stale-job recovery — commit f01474b, 12 agent / 310 unit pass
 - **Workspace**: `apps/build-agent`
 - **Priority**: P1 | **Depends On**: `T19`, `T42` | **Parallel Group**: `K2`
 - **Target Files**:
@@ -1042,7 +1042,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T45 — Build-agent `/api/env` Android/JDK remediation contract & docs sync
+### [x] T45 — Build-agent `/api/env` Android/JDK remediation contract & docs sync — commit 018d034, 12 agent / 310 unit pass
 - **Workspace**: `apps/build-agent`, root
 - **Priority**: P2 | **Depends On**: `T41`, `T43` | **Parallel Group**: `K2`
 - **Target Files**:
@@ -1064,7 +1064,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ## Track L: Tooling, CI Gates, Documentation & Legacy Guard (`scripts/`, root, `tests/e2e`)
 
-### [ ] T46 — Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean`
+### [x] T46 — Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean` — commit c955bc2, 5 verification stages / 310 unit pass
 - **Workspace**: `scripts/`
 - **Priority**: P1 | **Depends On**: `T20` | **Parallel Group**: `L`
 - **Target Files**:
@@ -1084,7 +1084,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T47 — Legacy 2D Game Studio (`server.js`) automated health & starter tests
+### [x] T47 — Legacy 2D Game Studio (`server.js`) automated health & starter tests — commit fefa2f8, 2 focused / 310 unit pass
 - **Workspace**: root, `tests/`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `L`
 - **Target Files**:
@@ -1105,7 +1105,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T48 — Examples DSL regression suite (`compile-dsl --check` + `openapi.json`)
+### [x] T48 — Examples DSL regression suite (`compile-dsl --check` + `openapi.json`) — commit aa15d0a, 3 focused / 310 unit pass
 - **Workspace**: `packages/generator`, `examples/`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `L`
 - **Target Files**:
@@ -1125,7 +1125,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T49 — Docs & CLI flag consistency checker (`scripts/check-docs.mjs`)
+### [x] T49 — Docs & CLI flag consistency checker (`scripts/check-docs.mjs`) — commit 05f014c, 14 scripts / 17 links checked, 310 unit pass
 - **Workspace**: `scripts/`, root
 - **Priority**: P2 | **Depends On**: `T46` | **Parallel Group**: `L2`
 - **Target Files**:
@@ -1146,7 +1146,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T50 — Full release-readiness verification & `TEST_REPORT.md` / `CHANGELOG.md` sync
+### [x] T50 — Full release-readiness verification & `TEST_REPORT.md` / `CHANGELOG.md` sync — commit 8a0384b, 5 verification stages / 310 unit / 14 e2e pass
 - **Workspace**: `scripts/`, root
 - **Priority**: P0 | **Depends On**: `T20`, `T46`, `T48`, `T49` | **Parallel Group**: `L2`
 - **Target Files**:

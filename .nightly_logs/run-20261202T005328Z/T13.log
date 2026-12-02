@@ -1,0 +1,31 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+I have implemented the `ALLOWED_ORDER_TRANSITIONS` state machine, atomic `restocked_at` stock/quota reconciliation, VNPay IPN/return conflict checks, and the `003_order_lifecycle.sql` migration, and all 9 tests in `sales.test.ts` and `vnpay.test.ts` pass. Waiting for the `generator.test.ts` and `storeSecurity.test.ts` test run to finish so I can align any migration-count or state-transition expectations.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+`sales.test.ts` and `vnpay.test.ts` (9 tests) and `npm run typecheck && npm run build` have passed. Waiting for the full `npm test` run to finish.
+Running final typecheck and generator build before committing T13 and updating `TASK.md`.
+Completed **T13 — Order lifecycle state machine & atomic stock/quota reconciliation** on branch `release2` (`f75248e`, marked done in `e8d39fc`).
+
+### Summary of Changes
+- **[salesServerTemplate.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/salesServerTemplate.ts)**:
+  - Defined the canonical `ALLOWED_ORDER_TRANSITIONS` state machine (`pending -> paid | processing | cancelled | expired`, `paid -> processing | shipped | refunded`, `processing -> shipped | cancelled`, `shipped -> delivered | refunded`; terminal states `delivered`, `cancelled`, `expired`, `refunded`) along with `INVALID_ORDER_TRANSITION_CODE`, `normalizeOrderStatus`, `formatOrderStatus`, `canTransitionOrderStatus`, and `validateOrderTransition`.
+  - Added `ensureOrderLifecycleSchema`, `registerOrderLifecycleInTx`, `restockOrderInTx` (guarded atomically by `UPDATE order_lifecycle SET restocked_at = ?, updated_at = ? WHERE id = ? AND restocked_at IS NULL`), `transitionOrderInTx`, `transitionOrderStatus`, and `sweepExpiredOrders`.
+- **[vnpay.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/vnpay.ts)**:
+  - Routed VNPay IPN `paid` and `failed` outcomes through `salesService.transitionOrderInTx(...)` inside `BEGIN IMMEDIATE`, blocking post-terminal/out-of-order mutations and guaranteeing single-execution stock & flash-sale quota restoration.
+  - Enforced state-transition conflict checks in read-only `/api/payments/vnpay/return`, returning HTTP `409 Conflict` with `code: 'INVALID_ORDER_TRANSITION'` and `mutated: false` on conflicting return outcomes.
+  - Guarded ambiguous IPNs so they cannot revert non-`pending` orders back to `Pending`.
+- **[exports.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/exports.ts)**:
+  - Added migration `backend/database/migrations/003_order_lifecycle.sql` creating `order_lifecycle` with `restocked_at`, `expires_at`, `items_snapshot_json`, and status index.
+  - Registered `order_lifecycle` rows inside checkout's `BEGIN IMMEDIATE` transaction, enforced transition validation with HTTP `409` `INVALID_ORDER_TRANSITION` in `PATCH /api/admin/orders/:id/status` (and `/api/orders/:id/status`), added `POST /api/admin/orders/expire` plus an `.unref()` background expiry sweep, and excluded `expired` orders from paid revenue in `/api/admin/analytics`.
+- **Tests**:
+  - Added unit and HTTP tests in [sales.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/sales.test.ts) covering `ALLOWED_ORDER_TRANSITIONS`, expiry sweeps, `delivered -> cancelled` `409 INVALID_ORDER_TRANSITION`, and 5x parallel `Promise.all` admin cancel idempotency.
+  - Added race tests in [vnpay.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/vnpay.test.ts) for simultaneous `Promise.all` admin cancel + duplicate VNPay fail IPNs (verifying exact stock and flash-sale quota restoration), conflicting return `409 INVALID_ORDER_TRANSITION`, `delivered -> cancelled` rejection, and parallel expiry sweeps.
+  - Updated [generator.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/generator.test.ts) and [storeSecurity.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/storeSecurity.test.ts) for the new `003_order_lifecycle.sql` migration count and valid `Pending -> Processing -> Shipped` transitions.
+- **[TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md)**: Marked `T13` `[x]` in the Master Index and task heading with commit `f75248e` and test summary.
+
+### Verification Commands & Results
+| Command | Result |
+| --- | --- |
+| `npx vitest run packages/generator/tests/sales.test.ts packages/generator/tests/vnpay.test.ts` | Exit `0` — 2 test files, **9/9 tests passed** |
+| `npm run typecheck` | Exit `0` — all 6 workspaces passed |
+| `npm run build` | Exit `0` — all 6 workspaces built cleanly |
+| `npm test` | Exit `0` — 15 test files, **104/104 tests passed** |

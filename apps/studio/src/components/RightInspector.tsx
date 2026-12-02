@@ -251,11 +251,12 @@ export const RightInspector: React.FC = () => {
         </div>
         <button
           type="button"
+          aria-label="Remove component"
           onClick={() => dispatchCommands([{ operation: 'REMOVE_TEMPLATE', componentId: comp.id }])}
           className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/10"
           title="Remove component"
         >
-          <Trash2 size={14} />
+          <Trash2 size={14} aria-hidden="true" />
         </button>
       </div>
 
@@ -270,6 +271,7 @@ export const RightInspector: React.FC = () => {
           <button
             key={t.id}
             type="button"
+            aria-pressed={section === t.id}
             onClick={() => setSection(t.id as any)}
             className={`py-2 border-b-2 transition ${
               section === t.id
@@ -582,6 +584,7 @@ export const RightInspector: React.FC = () => {
                       </div>
                       <button
                         type="button"
+                        aria-label={`Remove action ${step.type}`}
                         onClick={() =>
                           commitProjectUpdate((draft) => {
                             const p = draft.pages.find((pg) => pg.id === page.id);

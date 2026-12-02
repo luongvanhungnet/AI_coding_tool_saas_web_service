@@ -1,0 +1,17 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+Baseline tests for `packages/generator` are running in the background. Waiting for completion before writing failing tests and implementing T32.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Implemented the ticket lifecycle state machine (`ALLOWED_TICKET_TRANSITIONS`, `validateTicketTransition`), input bounds, XSS sanitization (`sanitizeSupportText`), and guest PII projection in `supportContracts.ts` and `supportBackendEmitter.ts`. Running all verification gates (`generator.test.ts`, `typecheck`, `build`, and full `npm test`) in the background.
+Completed **T32 — Exported support ticket lifecycle, rate limiting & admin reply workflow** on branch `release2` (`4a1e538`, `a5a8830`).
+
+### Files Changed
+- [supportContracts.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/emitters/supportContracts.ts): Added explicit ticket status transition definitions (`ALLOWED_TICKET_TRANSITIONS`, `TERMINAL_TICKET_STATUSES`, `INVALID_TICKET_TRANSITION_CODE`), `normalizeTicketStatus()`, `canTransitionTicketStatus()`, `validateTicketTransition()`, `sanitizeSupportText()`, and explicit minimum length bounds in `SUPPORT_LIMITS`.
+- [supportBackendEmitter.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/emitters/supportBackendEmitter.ts): Emitted and enforced ticket lifecycle transition validation (`409` with `INVALID_TICKET_TRANSITION` on backwards, self, or post-`closed` transitions; `400` on invalid statuses) across `PATCH /api/admin/support/tickets/:id/status` and `POST /api/admin/support/tickets/:id/messages`; enforced raw and post-sanitization subject/message/orderRef/name length bounds; applied `sanitizeSupportText()` on both input and serialized output (stored-XSS defense-in-depth); and isolated public guest responses in `serializeGuestTicket()` so customer email/phone/name PII is never exposed on public endpoints.
+- [generator.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/generator.test.ts): Added unit and live Fastify + SQLite integration tests for `T32` covering transition validation, XSS sanitization (including direct SQLite stored-XSS rows), guest PII protection, input bounds, `401`/`403` admin access rejection, admin reply persistence, `open -> in_progress -> resolved -> closed` lifecycle transitions, terminal state enforcement, and `429` rate limiting.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md): Marked `T32` as `[x]` in both the Master Index and task heading with commit `4a1e538` and test summary.
+
+### Verification Results
+- `npx vitest run packages/generator/tests/generator.test.ts` — **12/12 passed** (exit `0`)
+- `npm run typecheck` — **passed** (exit `0`)
+- `npm run build` — **passed** (exit `0`)
+- `npm test` — **17/17 test files, 255/255 tests passed** (exit `0`)

@@ -1,0 +1,30 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Hardened `storeSeo.ts` (XML/HTML/JSON-LD escaping, trailing-slash origin normalization, and callback-based replacements) and confirmed the new T33 tests pass. Running the full `packages/generator/tests/generator.test.ts` suite now.
+All 15 tests in `packages/generator/tests/generator.test.ts` passed. Waiting for `npm run typecheck && npm run build` to finish.
+`npm run typecheck` and `npm run build` both passed. Running the full `npm test` suite now.
+Completed **T33 — Store SEO emitter XML escaping, canonical URLs & JSON-LD validation** on branch `release2`.
+
+### Files Changed
+- [storeSeo.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/emitters/storeSeo.ts):
+  - Fixed a template-escaping bug in `BreadcrumbList` JSON-LD where `\\u003c` emitted a no-op `\u003c` replacement (leaving `</script>` unescaped); introduced shared `serializeJsonLd()` escaping `<` (`\u003c`), `>` (`\u003e`), `&` (`\u0026`), `\u2028`, and `\u2029` for both `schema.org/Product` and `schema.org/BreadcrumbList`.
+  - Hardened `escapeXml()` to strip invalid XML 1.0 control characters and escape all 5 XML entities (`&`, `<`, `>`, `"`, `'`), and filtered blank/null product IDs out of `sitemap.xml`.
+  - Hardened `getSiteOrigin()` and `resolveSiteOrigin()` to trim whitespace, normalize root origins with trailing slashes (e.g. `HTTPS://Shop.Example.VN:443///` -> `https://shop.example.vn`), ignore whitespace-only `SITE_URL`, and reject non-HTTP(S), credentialed, query/hash, or non-root URLs.
+  - Switched all dynamic HTML injections (`<title>`, `<link rel="canonical">`, `<meta name="description">`, JSON-LD `<script>`, and `<div id="root">`) to callback replacements (`() => ...`) to prevent `$&`/`$'`/`` $` `` replacement-token corruption/injection, and coerced non-finite `price`/`stock` values to `0`.
+  - Exported `escapeHtml`, `escapeXml`, `serializeJsonLd`, and `getSiteOrigin` from the emitted `server/seo.mjs` module.
+- [generator.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/generator.test.ts):
+  - Added 3 T33 unit/integration tests executing the emitted `server/seo.mjs` via Fastify `app.inject()` covering XML entity escaping, Vietnamese/Unicode slugs, trailing-slash origin normalization, `</script>`/HTML/`$&`/`$'` injection prevention across `Product` and `BreadcrumbList` JSON-LD and canonical meta tags, missing/invalid base URL fallback, and `robots.txt` disallow rules (`/admin`, `/api/`, `/account`, `/cart`).
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md):
+  - Marked `T33` as `[x]` in the Master Index table and task heading (`commit cea4708, 15 generator / 258 total`).
+
+### Verification Results
+- `npx vitest run packages/generator/tests/generator.test.ts -t "T33"` (pre-fix): **3 failed** (reproduced missing escaping/normalization/price coercion gaps).
+- `npx vitest run packages/generator/tests/generator.test.ts`: **15/15 passed** (exit `0`).
+- `npx vitest run packages/generator/tests/storeSeo.test.ts`: **4/4 passed** (exit `0`).
+- `npm run typecheck`: **passed** across all 6 workspaces (exit `0`).
+- `npm run build`: **passed** across all 6 workspaces including Vite production bundle (exit `0`).
+- `npm test`: **17/17 test files, 258/258 tests passed** (exit `0`).
+
+### Commits
+- `cea4708` — `feat(generator): harden store SEO XML/JSON-LD escaping, origin normalization, and canonical URL tests (T33)`
+- `68d9997` — `docs: mark T33 done`

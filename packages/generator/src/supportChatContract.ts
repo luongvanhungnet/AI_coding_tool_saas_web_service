@@ -9,6 +9,7 @@ export type SupportChatStatus =
 
 export interface SupportChatCitation {
   id: string;
+  chunkId?: string;
   title: string;
   section: string;
   category: SupportChatCategory;
@@ -29,10 +30,36 @@ export interface SupportChatDoc extends SupportChatDocManifestEntry {
   body: string;
 }
 
+export interface SupportChatChunk {
+  chunkId: string;
+  docId: string;
+  title: string;
+  section: string;
+  category: SupportChatCategory;
+  source: string;
+  keywords: string[];
+  body: string;
+}
+
+export interface SupportChatRankedChunk {
+  chunk: SupportChatChunk;
+  doc: SupportChatDoc;
+  score: number;
+  bm25Score: number;
+  matchedTerms: string[];
+}
+
+export interface SupportChatCitationVerification {
+  verified: SupportChatCitation[];
+  stripped: string[];
+  hasValidCitations: boolean;
+}
+
 export interface SupportChatFallbackInfo {
   channel: string;
   hours: string;
   message: string;
+  ticketEndpoint?: string;
 }
 
 export interface SupportChatResult {
@@ -57,6 +84,9 @@ export interface SupportChatConfig {
   maxAnswerChars: number;
   maxRetrievedDocs: number;
   minScore: number;
+  bm25K1: number;
+  bm25B: number;
+  maxChunkChars: number;
   clientWindowMs: number;
   clientMaxRequests: number;
   globalWindowMs: number;
@@ -75,7 +105,10 @@ export const SUPPORT_CHAT_DEFAULTS = {
   maxOutputTokens: 300,
   maxAnswerChars: 1200,
   maxRetrievedDocs: 3,
-  minScore: 3,
+  minScore: 0.8,
+  bm25K1: 1.5,
+  bm25B: 0.75,
+  maxChunkChars: 900,
   clientWindowMs: 60000,
   clientMaxRequests: 10,
   globalWindowMs: 60000,

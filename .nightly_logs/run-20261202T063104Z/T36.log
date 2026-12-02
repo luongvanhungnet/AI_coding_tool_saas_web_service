@@ -1,0 +1,26 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+Running `npm run typecheck` across all workspaces; waiting for it to finish.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+`npm run typecheck` passed; running `npm run build` across all workspaces.
+`npm run build` passed; running the full `npm test` suite.
+Completed **T36 — CompleteProject templates (`15` presets) schema & DSL lint suite**.
+
+### Files Changed
+- [templates.test.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/templates/tests/templates.test.tsx):
+  - Added the parameterized `packages/templates — CompleteProject (15 presets) schema & DSL lint suite` covering all 15 registered `CompleteProject` presets.
+  - Verifies unique preset registration, metadata, icon presence in `ICON_MAP`, `buildProject()` parity, preview card rendering, `assertSafeObject()`, `ProjectSchema.parse()`, `migrateProject()` (zero warnings & idempotent output), `stripSecrets()` (no secret/forbidden keys), `DataEngine.validateRecord()` on all seed rows, component tree/container/prop/collection/field/page/dataBinding/templateVersion integrity, `serializeProjectToCommands()` + `lintCommandScript()` (plain & Markdown DSL, zero errors/warnings), `START <presetId>` shorthand lint & compile, deterministic DSL round-trip, `verifyTemplateLock()`, and static SSR rendering of every preset page.
+  - Updated the existing test title from `builds all 5 complete project templates` to `builds all 15 complete project templates`.
+- [completeProjects.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/templates/src/projects/completeProjects.ts#L810):
+  - Fixed lowercase title metadata typo in `project.bookstore` seed data (`pragmatic Systems Architecture` → `Pragmatic Systems Architecture`).
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md):
+  - Marked `T36` complete (`[x]`) in both the Master Index table and the task heading with commit `ee8132f` and test counts.
+
+### Verification Results
+- `npx vitest run packages/templates/tests/templates.test.tsx` — **passed** (`107` tests)
+- `npm run typecheck` — **passed** (exit `0` across all 6 workspaces)
+- `npm run build` — **passed** (exit `0` across all 6 workspaces)
+- `npm test` — **passed** (`17` test files, `282` tests)
+
+### Commits on `release2`
+- `ee8132f` — `test(templates): add CompleteProject 15-preset schema & DSL lint suite (T36)`
+- `854485a` — `docs: mark T36 done`

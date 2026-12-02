@@ -15,9 +15,46 @@ import {
   generateFullStackZip,
   generateSourceZip,
 } from '@templateforge/generator';
-import { slugify } from '@templateforge/core';
+import { type Project, slugify, stripSecrets } from '@templateforge/core';
 import { useStudioStore } from '../store/useStudioStore';
-import { downloadBytes } from '../utils/download';
+import { downloadBytes, sanitizeExportFilename } from '../utils/download';
+
+export function buildPublishExportFilename(projectName: string, suffix: string, ext: string): string {
+  const safeBase = sanitizeExportFilename(projectName);
+  return sanitizeExportFilename(`${safeBase}-${suffix}`, ext);
+}
+
+export async function createPublishSourceZip(project: Project): Promise<{ filename: string; bytes: Uint8Array }> {
+  const safeProject = stripSecrets(project);
+  const bytes = await generateSourceZip(safeProject);
+  return {
+    filename: buildPublishExportFilename(safeProject.name, 'source', 'zip'),
+    bytes,
+  };
+}
+
+export async function createPublishFullStackZip(project: Project): Promise<{ filename: string; bytes: Uint8Array }> {
+  const safeProject = stripSecrets(project);
+  const bytes = await generateFullStackZip(safeProject);
+  return {
+    filename: buildPublishExportFilename(safeProject.name, 'fullstack', 'zip'),
+    bytes,
+  };
+}
+
+export async function preparePublishBuildPayload(project: Project): Promise<{
+  projectId: string;
+  files: Record<string, string>;
+  distFilename: string;
+}> {
+  const safeProject = stripSecrets(project);
+  const files = await generateBuildAgentFiles(safeProject);
+  return {
+    projectId: slugify(safeProject.name),
+    files,
+    distFilename: buildPublishExportFilename(safeProject.name, 'production-dist', 'zip'),
+  };
+}
 
 const ANDROID_PERMISSIONS = [
   { id: 'android.permission.CAMERA', label: 'Camera (Receipt / Photo Capture)' },
@@ -40,7 +77,6 @@ export const PublishPanel: React.FC = () => {
 
   // Local hosting state
   const [hostPort, setHostPort] = useState(project.webPublishConfig.defaultPort || 4178);
-  const [allowLan, setAllowLan] = useState(false);
   const [hostedSite, setHostedSite] = useState<any>(null);
 
   // Local-only signing credentials (NEVER persisted to project schema or sent to AI)
@@ -79,11 +115,11 @@ export const PublishPanel: React.FC = () => {
     setBuildError(null);
     setBuildLogs(['Generating standalone Vite project...']);
     try {
-      const files = await generateBuildAgentFiles(project);
+      const { projectId, files, distFilename } = await preparePublishBuildPayload(project);
       const resp = await fetch(`${agentUrl.replace(/\/+$/, '')}/api/build/web/zip`, {
         method: 'POST',
         headers: agentHeaders(),
-        body: JSON.stringify({ projectId: slugify(project.name), files }),
+        body: JSON.stringify({ projectId, files }),
       });
       if (!resp.ok) {
         const err = await resp.json();
@@ -92,7 +128,7 @@ export const PublishPanel: React.FC = () => {
         return;
       }
       const buf = new Uint8Array(await resp.arrayBuffer());
-      downloadBytes(`${slugify(project.name)}-production-dist.zip`, buf);
+      downloadBytes(distFilename, buf);
       notify('Downloaded production website dist.zip!', 'success');
     } catch (err) {
       setBuildError(err instanceof Error ? err.message : 'Agent request failed.');
@@ -105,11 +141,11 @@ export const PublishPanel: React.FC = () => {
     setBusy(true);
     setBuildError(null);
     try {
-      const files = await generateBuildAgentFiles(project);
+      const { projectId, files } = await preparePublishBuildPayload(project);
       const buildResp = await fetch(`${agentUrl.replace(/\/+$/, '')}/api/build/web`, {
         method: 'POST',
         headers: agentHeaders(),
-        body: JSON.stringify({ projectId: slugify(project.name), files }),
+        body: JSON.stringify({ projectId, files }),
       });
       const buildData = await buildResp.json();
       setBuildLogs(buildData.logs || []);
@@ -122,9 +158,8 @@ export const PublishPanel: React.FC = () => {
         method: 'POST',
         headers: agentHeaders(),
         body: JSON.stringify({
-          projectId: slugify(project.name),
+          projectId,
           port: hostPort,
-          allowLan,
         }),
       });
       const hostData = await hostResp.json();
@@ -161,27 +196,58 @@ export const PublishPanel: React.FC = () => {
     setBuildInstructions([]);
     setBuildLogs([`Preparing Android ${target} build via Capacitor...`]);
     try {
-      const files = await generateBuildAgentFiles(project);
-      const resp = await fetch(`${agentUrl.replace(/\/+$/, '')}/api/build/android`, {
-        method: 'POST',
-        headers: agentHeaders(),
-        body: JSON.stringify({
-          projectId: slugify(project.name),
-          files,
-          target,
-          ...(target !== 'debug-apk' && keystorePath
-            ? {
-                signing: {
-                  keystorePath,
-                  keystorePassword,
-                  keyAlias,
-                  keyPassword,
-                },
-              }
-            : {}),
-        }),
-      });
-      const data = await resp.json();
+      let projectId: string;
+      let files: Record<string, string>;
+      try {
+        const payload = await preparePublishBuildPayload(project);
+        projectId = payload.projectId;
+        files = payload.files;
+      } catch (genErr) {
+        setBuildError(
+          genErr instanceof Error
+            ? `Failed to generate project files: ${genErr.message}`
+            : 'Failed to generate project files for Android build.',
+        );
+        return;
+      }
+
+      let resp: Response;
+      try {
+        resp = await fetch(`${agentUrl.replace(/\/+$/, '')}/api/build/android`, {
+          method: 'POST',
+          headers: agentHeaders(),
+          body: JSON.stringify({
+            projectId,
+            files,
+            target,
+            ...(target !== 'debug-apk' && keystorePath
+              ? {
+                  signing: {
+                    keystorePath,
+                    keystorePassword,
+                    keyAlias,
+                    keyPassword,
+                  },
+                }
+              : {}),
+          }),
+        });
+      } catch {
+        setBuildError('Unable to reach Local Build Agent. Start it with "npm run dev:agent".');
+        return;
+      }
+
+      const rawText = await resp.text();
+      let data: any;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        setBuildError(
+          `Local Build Agent returned an invalid response (HTTP ${resp.status}): ${rawText.slice(0, 200) || 'empty body'}`,
+        );
+        return;
+      }
+
       setBuildLogs(data.logs || []);
       setBuildInstructions(data.instructions || []);
       if (!resp.ok || !data.ok) {
@@ -189,8 +255,6 @@ export const PublishPanel: React.FC = () => {
         return;
       }
       notify(`Android ${target} created at ${data.artifactPath}`, 'success');
-    } catch (err) {
-      setBuildError('Unable to reach Local Build Agent. Start it with "npm run dev:agent".');
     } finally {
       setBusy(false);
     }
@@ -292,8 +356,8 @@ export const PublishPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={async () => {
-                  const bytes = await generateSourceZip(project);
-                  downloadBytes(`${slugify(project.name)}-source.zip`, bytes);
+                  const { filename, bytes } = await createPublishSourceZip(project);
+                  downloadBytes(filename, bytes);
                 }}
                 className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white"
               >
@@ -327,17 +391,9 @@ export const PublishPanel: React.FC = () => {
                     className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-white"
                   />
                 </label>
-                <label className="flex items-center gap-1.5 pt-4 text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={allowLan}
-                    onChange={(e) => setAllowLan(e.target.checked)}
-                  />
-                  Allow LAN
-                </label>
               </div>
               <p className="text-[11px] text-slate-500">
-                Loopback-only by default. Public internet exposure requires router forwarding (blocked on CGNAT), HTTPS proxy, and uptime.
+                The build agent serves this site on this device at 127.0.0.1.
               </p>
               {hostedSite && (
                 <div className="p-2 rounded bg-emerald-950/50 border border-emerald-700 text-[11px] text-emerald-200">
@@ -361,10 +417,12 @@ export const PublishPanel: React.FC = () => {
               </button>
               <button
                 type="button"
+                aria-label="Stop local server"
+                title="Stop local server"
                 onClick={() => void handleStopLocalHosting()}
                 className="px-3 py-2 rounded-lg border border-slate-700 text-xs text-slate-300 hover:bg-slate-800"
               >
-                <Square size={13} />
+                <Square size={13} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -379,8 +437,8 @@ export const PublishPanel: React.FC = () => {
             <button
               type="button"
               onClick={async () => {
-                const bytes = await generateFullStackZip(project);
-                downloadBytes(`${slugify(project.name)}-fullstack.zip`, bytes);
+                const { filename, bytes } = await createPublishFullStackZip(project);
+                downloadBytes(filename, bytes);
               }}
               className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white"
             >
