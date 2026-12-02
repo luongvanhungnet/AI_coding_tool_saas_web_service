@@ -1,0 +1,27 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+I have implemented the action engine recursion/step limits, safe expression evaluation/template interpolation, and execution trace log in [engine.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/actions/engine.ts), along with unit tests in [core.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/core.test.ts). Both `npx vitest run packages/core/tests/core.test.ts` (26/26) and `npm run typecheck` passed; waiting for `npm run build` to finish before running the full test suite.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+`npm run build` exited 0; waiting for the full `npm test` suite to complete.
+Completed **T21 — Action engine recursion guard, safe expression eval & trace log** on branch `release2`.
+
+### Changes Made
+- [engine.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/actions/engine.ts):
+  - Added configurable `maxDepth` (`DEFAULT_ACTION_MAX_DEPTH = 16`) and `maxSteps` (`DEFAULT_ACTION_MAX_STEPS = 64`) guards via optional `ActionExecutionOptions` on `executeActionSteps`, tracking re-entrant action chains and throwing typed `ActionExecutionLimitError` (`ACTION_MAX_DEPTH_EXCEEDED` / `ACTION_MAX_STEPS_EXCEEDED`) with guaranteed stack cleanup in `finally`.
+  - Added safe own-property path resolution and `interpolateTemplate()` with `UnsafeExpressionError` rejecting prototype-chain keys (`__proto__`, `constructor`, `prototype`), unsafe expression syntax, and forbidden object/variable keys across condition evaluation and action parameters, with zero `eval` or `Function` usage.
+  - Added optional structured execution tracing (`options.trace: true`) returning `ActionTraceEntry[]` (`{ step, actionId, actionType, target, durationMs, status, depth, error? }`) for `executed`, `skipped`, `aborted`, and `error` steps across nested chains, while keeping `trace` omitted when not requested.
+- [core.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/core.test.ts):
+  - Added 4 unit test suites covering cyclic action chains (`maxDepth` default/custom and post-error recovery), flat and nested `maxSteps` caps, prototype-key rejection in `evaluateCondition` / `interpolateTemplate` / `executeActionSteps` (plus static zero-`eval`/`Function` check), and structured execution trace output.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md):
+  - Marked `T21` as `[x]` in both the Master Index and task heading (`ed2cc63`, 26 core / 217 total tests).
+
+### Verification Results
+| Command | Result |
+| --- | --- |
+| `npx vitest run packages/core/tests/core.test.ts` | Passed (`26/26` tests) |
+| `npm run typecheck` | Passed (exit `0`, all 6 workspaces) |
+| `npm run build` | Passed (exit `0`, all 6 workspaces) |
+| `npm test` | Passed (`17/17` test files, `217/217` tests) |
+
+### Commits
+- `ed2cc63` — `feat(core): add action engine recursion guard, safe expression eval & trace log (T21)`
+- `d9df52c` — `docs: mark T21 done`

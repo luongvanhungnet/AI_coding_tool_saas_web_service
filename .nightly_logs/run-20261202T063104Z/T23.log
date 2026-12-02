@@ -1,0 +1,29 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+I have added the hardening unit tests and updated [validators.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/security/validators.ts). All 35 tests in [core.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/core.test.ts) pass, and the full workspace `typecheck` and `build` are currently running.
+`npm run typecheck` and `npm run build` exited `0`; `npm test` is currently running across all 17 test files.
+Completed **T23 — Security validator hardening (`assertSafeObject`, `sanitizeCsvCell`, `isSafeUrl`)** on branch `release2`.
+
+### Files Changed
+- [validators.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/security/validators.ts)
+  - **`assertSafeObject()`**: Added configurable max nesting depth (`DEFAULT_SAFE_OBJECT_MAX_DEPTH = 64`), active-ancestor cycle detection (throwing controlled `Circular reference detected` errors), memoized DAG subtree-height tracking (preventing exponential traversal blowup while enforcing depth bounds), and own-property inspection across plain objects, null-prototype objects, arrays (including non-index own properties and poisoned array keys), `Map`, and `Set`.
+  - **`sanitizeCsvCell()`**: Hardened formula-injection detection to guard against leading whitespace, invisible Unicode format characters, and ASCII control characters before `=`, `+`, `-`, `@`, `\t`, and `\r`, while preserving finite numbers / plain decimal literals and RFC 4180 quoting/escaping for embedded quotes, commas, and newlines.
+  - **`isSafeUrl()`**: Rejected ASCII/C1 control characters, obfuscated/dangerous schemes (`javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`, `file:`, `ftp:`), protocol-relative (`//...`), backslash bypasses (`/\...`), path traversal (`..`, `%2e%2e`), and malformed URLs via `new URL(...)` validation, while permitting safe `https:`, `http:`, `mailto:`, `tel:`, relative `/` paths, `#` fragments, `assets/` paths, and base64 raster `data:image/*` URLs.
+  - Preserved `stripSecrets()` recursive redaction invariant unchanged.
+- [core.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/core.test.ts)
+  - Added 5 tests under `packages/core — security validator hardening (T23)` covering nested/array/null-prototype forbidden keys, cycles, depth limits, wide DAGs, CSV formula/whitespace/control/quoting edge cases, URL allow/deny vectors, and recursive `stripSecrets()` redaction.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md)
+  - Marked `T23` as `[x]` in the Master Index table and task heading with commit `25287c6` and test count summary.
+
+### Verification Results
+| Command | Result |
+| --- | --- |
+| `npx vitest run packages/core/tests/core.test.ts` (before fix) | Failed as expected (`4 failed \| 31 passed`) reproducing all T23 gaps |
+| `npx vitest run packages/core/tests/core.test.ts` (after fix) | Exited `0` — `35 passed (35)` |
+| `npm run typecheck` | Exited `0` across all 6 workspaces |
+| `npm run build` | Exited `0` across all 6 workspaces |
+| `npm test` | Exited `0` — `17 test files passed`, `226 tests passed (226)` |
+
+### Commits on `release2`
+- `25287c6` — `feat(core): harden assertSafeObject, sanitizeCsvCell, and isSafeUrl (T23)`
+- `4e26287` — `docs: mark T23 done`

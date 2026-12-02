@@ -1,0 +1,29 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Running `npm run verify:agent -- --skip-e2e --json` across all stages (typecheck, build + Studio bundle budget check, Vitest, legacy syntax guard, and DSL/full-stack migration & readiness smoke checks). Waiting for the run to complete.
+Verifying strict JSON parsing of `npm run -s verify:agent -- --skip-e2e --json` output. Waiting for the check to complete.
+Completed **T20 — Unified agent verification harness (`scripts/verify-all.mjs --json`)** on branch `release2`.
+
+### Files Changed
+- [scripts/verify-all.mjs](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/scripts/verify-all.mjs) *(new)*: Implemented the 6-stage unified verification harness with `--json`, `--skip-e2e`, `--keep-temp`, `--continue-on-error`, and `--help` flags, offline secret-sanitized child environments, secret redaction in error summaries, Studio `< 500 kB` JS bundle chunk budget verification, OS temp directory cleanup in `finally` (and on `SIGINT`/`SIGTERM`), and deterministic JSON reporting.
+- [package.json](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/package.json#L21-L25): Wired `"verify:agent": "node scripts/verify-all.mjs"`.
+- [README.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/README.md#L116-L132): Documented `npm run verify:agent` usage and flags under **Development checks**.
+- [COMMAND_REFERENCE.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/COMMAND_REFERENCE.md#L60-L102): Added **Section 3: CLI & Agent Verification Commands** covering all 6 stages, flags, and `dsl:compile --check`.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md#L55): Marked `T20` as `[x]` in the Master Index table and task heading ([TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md#L500)).
+
+### Verification & Observed Results
+- `node --check scripts/verify-all.mjs`: passed (`exit 0`).
+- `npm run verify:agent -- --skip-e2e --json`: exited `0` (`49303 ms`) with valid JSON report:
+  - **Stage 1 (`typecheck`)**: passed across 6 workspaces (`9983 ms`).
+  - **Stage 2 (`build`)**: passed; Studio entry `index-CIWgDtV6.js` (`1.26 kB`, gzip `0.68 kB`), largest chunk `generator-core-C2DEOUXu.js` (`355.01 kB`, gzip `85.22 kB`) `< 500 kB` (`13338 ms`).
+  - **Stage 3 (`unit-tests`)**: passed (`17` test files, `213` Vitest tests, `23317 ms`).
+  - **Stage 4 (`legacy-syntax`)**: passed for `server.js` and `starter-projects.js` (`38 ms`).
+  - **Stage 5 (`dsl-fullstack-smoke`)**: passed for both `examples/ecommerce.dsl.md` and `examples/ecommerce-advanced.dsl.md` (`dsl:compile --check`, full-stack export of 59 files each in OS temp dir, idempotent `--migrate-only`, live `/api/health/ready` returning HTTP `200` with `ok: true, db: "ok", migrationsApplied: 3`, and `x-request-id` echo; `tempCleaned: true`, `2624 ms`).
+  - **Stage 6 (`e2e`)**: skipped cleanly via `--skip-e2e`.
+- `npm run -s verify:agent -- --skip-e2e --json | node -e "..."`: strict `JSON.parse()` check passed (`STRICT_JSON_PARSE_OK`).
+- Harness edge-case assertions (`parseCliArgs`, `redactSecrets`, fail-fast vs `--continue-on-error`, temp dir cleanup in `finally`, `--keep-temp`, `--help`, unknown flag exit code `2`): passed (`ALL_HARNESS_EDGE_TESTS_PASSED`).
+- Working tree hygiene: `diff` of `git status --porcelain` before vs. after execution was empty (`GIT_STATUS_UNCHANGED_OK`) and no leftover `/tmp/templateforge-verify-*` directories remained (`NO_LEFTOVER_TEMP_DIRS_OK`).
+
+### Commits
+- `d89d86b` — `feat(scripts): add unified agent verification harness verify:agent (T20)`
+- `1dd5bbb` — `docs: mark T20 done`

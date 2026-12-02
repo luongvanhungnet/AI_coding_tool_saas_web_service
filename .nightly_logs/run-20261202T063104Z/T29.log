@@ -1,0 +1,20 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Waiting for `npm run typecheck && npm run build` to finish.
+Waiting for `npm test && node scripts/seed-demo-catalog.mjs --verify` to complete.
+Completed **T29 — Server demo catalog idempotency & `seed-demo-catalog --verify`** on branch `release2` (commits `7bef5a9` and `dee6c15`).
+
+### Files Changed
+- [catalog.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/demo/catalog.ts): Enriched `DEMO_PACKS` fixtures with non-empty slugs, SKUs, categories, collections, and safe `/demo-media/*` URLs; hardened `DemoProductSchema` / `DemoPackSchema`; added `isSafeDemoMediaUrl()`, `normalizeDemoPack()`, and `validateDemoCatalog()` (enforcing `assertSafeObject()`, Zod schema, non-empty slugs/SKUs, `isSafeUrl()` media URL checks, uniqueness across packs/products/categories/collections, and zero secret or PII keys/values).
+- [demoCatalog.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/server/src/demoCatalog.ts): Added `seedDemoCatalog()` and `DemoCatalogValidationError` with transactional idempotent seeding (`ON CONFLICT DO NOTHING`) for packs, products, categories, and collections across SQLite (`node:sqlite`), PostgreSQL (`pg`), and read-only `dryRun` mode; extended `createDemoCatalog()` with SQLite support, `.seed()`, and safe media storage key checks while remaining backward-compatible with `createDemoCatalog(connectionString)`.
+- [seed-demo-catalog.mjs](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/scripts/seed-demo-catalog.mjs): Added `--verify`, `--dry-run`, `--json`, and `--help` flags, validating catalog schema, slugs/SKUs, `isSafeUrl()` image URLs, demo media asset existence, and zero secrets/PII without mutating disk or requiring `DEMO_DATABASE_URL`, plus idempotent PostgreSQL seeding for packs, products, categories, and collections.
+- [server.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/server/tests/server.test.ts): Added 4 unit/integration tests covering built-in `DEMO_PACKS` integrity, rejection of unsafe URLs / invalid slugs / empty SKUs / duplicates / secrets & PII / prototype pollution, repeated `seedDemoCatalog()` idempotency on real SQLite and PostgreSQL paths, `dryRun` mode, and `scripts/seed-demo-catalog.mjs --verify` / `--dry-run` CLI execution without disk mutation or credential leakage.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md): Marked `T29` `[x]` in the Master Index table and task heading.
+
+### Verification Results
+- `npx vitest run apps/server/tests/server.test.ts` — passed (`23/23` tests).
+- `node scripts/seed-demo-catalog.mjs --verify` — passed (`VERIFY OK: 3 packs, 9 products, 9 categories, 6 collections, 15 media URLs validated.`).
+- `node scripts/seed-demo-catalog.mjs --dry-run` — passed (`DRY-RUN OK: 3 packs, 9 products, 9 categories, 6 collections verified (no database or disk mutations performed).`).
+- `npm run typecheck` — passed across all 6 workspaces.
+- `npm run build` — passed across all 6 workspaces.
+- `npm test` — passed (`17/17` test files, `249/249` tests).

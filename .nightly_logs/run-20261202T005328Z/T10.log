@@ -1,0 +1,31 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+I've implemented the request ID validation, structured Pino logger with redaction, and `/api/health/ready` endpoint in `storeSecurity.ts` and `exports.ts`, and I'm waiting for the verification test run to finish so I can inspect the one test failure.
+Fixed the support-chat test env variable (`SUPPORT_CHAT_ALLOWED_BASE_URLS`), and `storeSecurity.test.ts` passed all 5 tests; waiting for `generator.test.ts` to finish.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+All 10 tests in `storeSecurity.test.ts` and `generator.test.ts` passed. `npm run typecheck` succeeded across all workspaces, and I'm waiting for `npm run build` to finish.
+`npm run typecheck` and `npm run build` exited with code 0; waiting for the full `npm test` run to complete.
+Completed **T10 — Structured JSON logging, redaction & `/api/health/ready` in exports** on branch `release2`.
+
+### Files Changed
+- [storeSecurity.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/storeSecurity.ts):
+  - Added `REQUEST_ID_HEADER` (`x-request-id`), `STORE_LOG_REDACT_PATHS` (including `req.headers.authorization`, `req.headers.cookie`, `*.password`, `*.apiKey`, `*.vnp_SecureHash`, plus top-level/nested secret variants), `resolveRequestId()`, `resolveLogLevel()`, `sanitizeUrlForLog()`, `buildFastifyLoggerOptions()`, and `checkDatabaseReadiness()` in both TypeScript exports and the emitted `server/security.mjs` module.
+  - Configured Pino serializers (`req`, `res`, `err`) to sanitize sensitive query parameters/error text and avoid logging client PII.
+- [exports.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/exports.ts):
+  - Enabled structured Fastify JSON logging (`buildFastifyLoggerOptions`), strict `x-request-id` generation/validation (`requestIdHeader: false`, `genReqId: ...`), and response header echoing via `onRequest`, `onSend`, and `setErrorHandler` (plus CORS `X-Request-Id` allow/expose headers).
+  - Replaced plain startup `console.log` with structured `app.log.info(...)`.
+  - Added `GET /api/health/ready` returning HTTP `200` with `{ ok: true, db: 'ok', migrationsApplied: <n> }` when SQLite `SELECT 1` and `schema_migrations` succeed, or HTTP `503` with `{ ok: false, db: 'unavailable', migrationsApplied: 0 }` when the DB is unavailable.
+  - Documented `GET /api/health/ready` in `API_DOCS.md` and `# LOG_LEVEL=info` in `.env.example`.
+- [storeSecurity.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/storeSecurity.test.ts):
+  - Added unit tests for `x-request-id` validation, redaction paths, URL query sanitization, Fastify Pino redaction, and `/api/health/ready` (`200` healthy and `503` after closing SQLite).
+  - Added an end-to-end test spawning generated `server/index.mjs` and inspecting captured NDJSON stdout/stderr across `/api/health/ready`, authenticated login & `/api/auth/me`, signed VNPay IPN/return callbacks, and `/api/support-chat` to verify `x-request-id` correlation and zero secret/PII leakage.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md): Marked `T10` as `[x]` in both the Master Index and task heading.
+
+### Verification Results
+- `npx vitest run packages/generator/tests/storeSecurity.test.ts packages/generator/tests/generator.test.ts` — **PASS** (2 files, 10/10 tests)
+- `npm run typecheck` — **PASS** (exit `0` across all 6 workspaces)
+- `npm run build` — **PASS** (exit `0` across all 6 workspaces)
+- `npm test` — **PASS** (15/15 test files, 97/97 tests)
+
+### Commits
+- `bf006a0` — `feat(generator): structured JSON logging, redaction & /api/health/ready (T10)`
+- `82be7cd` — `docs: mark T10 done`

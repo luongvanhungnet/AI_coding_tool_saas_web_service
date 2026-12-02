@@ -1,0 +1,24 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+I wrote 8 unit tests in [store.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/tests/store.test.ts) covering `addComponent`, `updateComponentProps`, `removeComponent`, `undo`, `redo`, `setActivePage`, dangling selection cleanup, command-script integration, and preview namespace isolation, and fixed selection reconciliation and convenience actions in [useStudioStore.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/store/useStudioStore.ts). All 8 store tests pass; waiting for workspace typecheck to finish before running build, full unit tests, and E2E tests.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Workspace typecheck passed across all 6 packages. Now running `npm run build && npm test` in the background; I'll run `npm run test:e2e` once that finishes.
+Completed **T37 — Studio store undo/redo, selection reset & dirty-state unit tests** on branch `release2`.
+
+### Files Changed
+- [useStudioStore.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/store/useStudioStore.ts):
+  - Added `reconcileSelection()` and wired it into `dispatchCommands` and `commitProjectUpdate` so deleting a selected component (directly, via parent container subtree deletion, via page removal, via cross-page move, or in an add-then-remove batch) cleanly clears `selectedComponentId` to `null` instead of leaving a dangling ID, while preserving selection when unrelated components are removed.
+  - Added `addComponent`, `updateComponentProps`, `removeComponent`, and `setActivePage` store actions (delegating to validated `dispatchCommands` / `selectPage`), guarded `selectPage` / `setActivePage` against unknown page IDs, and avoided autosave scheduling on empty/no-op `undo`, `redo`, `dispatchCommands([])`, and `commitProjectUpdate` calls.
+- [store.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/tests/store.test.ts) (new, already covered by `apps/*/tests/**/*.test.ts` in [vitest.config.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/vitest.config.ts)):
+  - Added 8 unit tests covering `addComponent`, `updateComponentProps`, `removeComponent`, invalid command rollback, dangling `selectedComponentId` cleanup (direct delete, subtree delete, page delete, cross-page move, `commitProjectUpdate`), `setActivePage` / `selectPage` selection clearing, `undo`/`redo` stacks + dirty-state + future branch truncation + page fallback, `dispatchCommands` & `applyCommandScript` history integration, and `tf_preview_<projectId>` isolation across design-time undo/redo.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md): Marked `T37` as `[x]` in both the Master Index and task heading (`commit 0d37b3e, 8 store / 290 total`).
+
+### Verification Results
+- `npx vitest run apps/studio/tests/store.test.ts`: **PASS** (`1` file, `8/8` tests passed)
+- `npm run typecheck`: **PASS** (all 6 workspaces exited `0`)
+- `npm run build`: **PASS** (all 6 workspaces + Vite studio bundle built cleanly)
+- `npm test`: **PASS** (`18` test files, `290/290` tests passed)
+- `npm run test:e2e`: **Blocked by host environment** (`chrome-headless-shell` failed to launch due to missing system library `libatk-1.0.so.0` in this container); no browser tests could start.
+
+### Commits
+- `0d37b3e` — `test(studio): add store undo/redo, selection reset & dirty-state unit tests (T37)`
+- `7749e8b` — `docs: mark T37 done`

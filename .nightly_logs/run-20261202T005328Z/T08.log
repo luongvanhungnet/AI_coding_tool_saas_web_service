@@ -1,0 +1,32 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+I have implemented the multi-currency minor-unit exponent lookup (`currencyExponent`), exact half-up BigInt rounding (`roundHalfUp`, `roundHalfUpRatio`), flash-sale price clamping, and explicit coupon + flash-sale stacking validation in `packages/core/src/commerce/store.ts` and `packages/core/src/commerce/sales.ts`, along with comprehensive property and boundary tests in `packages/core/tests/sales.test.ts`.
+
+The full verification suite (`vitest`, `npm run typecheck`, `npm run build`, and `npm test`) is currently running; I will update `TASK.md` and commit once it finishes.
+Completed **T08 — Multi-currency minor-unit & rounding-policy hardening** on branch `release2`.
+
+### Files Changed
+- [store.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/commerce/store.ts):
+  - Added centralized `currencyExponent(code?: string): 0 | 2` supporting zero-decimal ISO currencies (`VND`, `JPY`, `KRW`, etc.) and two-decimal currencies (`USD`, `EUR`, etc.).
+  - Added BigInt exact decimal-rational half-up rounding (`roundHalfUp`, `roundHalfUpRatio`) and updated `toMinorUnits(amount, currency?)` / `fromMinorUnits(minor, currency?)` to respect `currencyExponent(currency)` with zero IEEE-754 drift (`0.1 + 0.2`, `1.005`, `35.855`, `50 * 0.29`).
+  - Added explicit coupon + flash-sale stacking validation (`validateCouponFlashSaleStacking`, `CouponStackingPolicy`: `'stack_on_discounted' | 'no_stack' | 'non_sale_items_only'`, and per-coupon `stackableWithFlashSale: false`).
+  - Updated `CommerceEngine` (`currency`, `applyCoupon`, `getCartTotals`, `placeOrder`, `getStoreAnalytics`) to perform all subtotal, minimum-order, discount, free-shipping threshold, tax, and total calculations in integer minor units with half-up rounding and flash-sale price clamping.
+- [sales.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/commerce/sales.ts):
+  - Updated `computeEffectiveUnitPriceMinor` and `selectActiveOfferForProduct` to accept `currency = 'USD'`, apply exact half-up percentage rounding, and strictly bound effective unit prices to `[0, basePriceMinor]`.
+  - Added deterministic `priceCartWithFlashSalesAndCoupon` combining flash-sale offers, explicit coupon stacking validation, free-shipping thresholds, and half-up tax calculations while guaranteeing `totalMinor === subtotalMinor - couponDiscountMinor + shippingMinor + taxMinor` and `totalMinor >= 0`.
+- [sales.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/sales.test.ts):
+  - Added 7 unit and property/boundary test suites covering `VND`, `JPY`, `KRW`, `USD`, `EUR`, 0%/100%/>100% coupons, odd fractional prices (`19.99`, `0.01`, `199000`), IEEE-754 edge cases (`0.1 + 0.2`, `1.005`, `0.29 * 3`, `50 * 0.29`), free-shipping threshold boundaries, flash-sale bounds, coupon + flash-sale stacking rules, and multi-quantity orders.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md):
+  - Marked `T08` as `[x]` in the Master Index table and task heading with commit SHA and test summary.
+
+### Verification Results
+| Command | Result |
+| --- | --- |
+| `npx vitest run packages/core/tests/sales.test.ts packages/core/tests/core.test.ts` | Passed (`2` files, `33` tests: `11` sales + `22` core) |
+| `npm run typecheck` | Passed across all 6 workspaces (`0` errors) |
+| `npm run build` | Passed across all 6 workspaces (`0` errors) |
+| `npm test` | Passed (`15` test files, `94` tests passed) |
+
+### Commits
+- `198ff3c` — `feat(core): multi-currency minor-unit & rounding-policy hardening (T08)`
+- `8a208fe` — `docs: mark T08 done`

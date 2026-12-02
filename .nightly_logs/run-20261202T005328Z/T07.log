@@ -1,0 +1,32 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Running `npm run typecheck`, `npm run build`, and `npm test` now. I'll wait for the verification suite to finish before updating `TASK.md` and committing.
+Completed **T07 — Deterministic DSL round-trip for advanced e-commerce features** on branch `release2`.
+
+### Files Changed
+- [serializer.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/commands/serializer.ts):
+  - Enforced `stripSecrets()` before serialization in both `commandToText()` and `projectToCommandText()` (also exported as `serializeProjectToCommands`).
+  - Added recursive `stableStringify()` for deterministic JSON key ordering across props, styles, visibility, validation, data binding filters, action params, field metadata, and seed records.
+  - Fixed string escaping (`\`, `"`, `\n`, `\r`, `\t`) in `quote()` and whitespace-safe `SET_THEME` key/value formatting.
+  - Preserved all project fields lost during serialization: `description`, full `theme` (`accentColor`, `backgroundColor`, `surfaceColor`, `textColor`, `locale`, `borderRadius`), `demoPack` emitted before collections so empty/custom `products.seedData` is preserved, disabled `local_storage` feature state, collection `FIELD` metadata (`label`, `required`, `min`, `max`, `minLength`, `maxLength`, relation/default attributes, and non-default `id` field), page replacement via `RENAME_PAGE "Dashboard" TO ...` to avoid spurious `Dashboard` pages or last-page removal errors, canonical template IDs, and component `style`, `visibility`, `validation`, and `dataBinding` filter fields.
+- [parser.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/commands/parser.ts):
+  - Hardened `formatCommandMarkdown()` to sanitize title newlines, normalize CRLF, and select a fence length longer than any backtick run in the script.
+  - Added `\r` unescaping in `tokenizeCommand()`.
+  - Extended parsing for `CREATE_APP` (`DESCRIPTION`, `CURRENCY`), `ADD_PAGE` (`AS <pageId>`), `RENAME_PAGE` (updating `activePageName`), `CONNECT_DATA` (`FILTER <json>`), and `FIELD` (`LABEL`, `WITH <json>`, optional `ON <collectionId>`, omitting `required` unless specified).
+- [interpreter.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/commands/interpreter.ts):
+  - Allowed empty `description` (`""`) in `CREATE_APP` and updated existing page `icon` when explicitly provided to `ADD_PAGE`.
+- [core.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/core.test.ts):
+  - Added automated two-cycle `serialize -> formatCommandMarkdown -> lint -> parse -> apply` round-trip tests for [ecommerce.dsl.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/examples/ecommerce.dsl.md) and [ecommerce-advanced.dsl.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/examples/ecommerce-advanced.dsl.md), asserting byte-for-byte deterministic serialization and deep equality of normalized `Project` state.
+  - Added tests covering canonical template ID resolution, special-character/backtick escaping, key-order determinism, demo pack + empty seed preservation, component `style`/`visibility`, disabled `local_storage`, and `stripSecrets()` enforcement.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md): Marked `T07` as `[x]` in the Master Index table and task heading.
+
+### Verification Results
+- `npx vitest run packages/core/tests/core.test.ts` — exited `0` (22/22 passed).
+- `npm run typecheck` — exited `0` (all 6 workspaces).
+- `npm run build` — exited `0` (all 6 workspaces).
+- `npm test` — exited `0` (15/15 test files, 87/87 tests passed).
+- `npm run dsl:compile -- --check --json examples/ecommerce.dsl.md` & `examples/ecommerce-advanced.dsl.md` — both exited `0` with `valid: true`.
+
+### Commits
+- `af92dfc` — `feat(core): deterministic DSL round-trip for advanced e-commerce features (T07)`
+- `a024087` — `docs: mark T07 done`

@@ -1,0 +1,29 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+Waiting for `npm run typecheck` to finish.
+Waiting for `npm run build` to finish.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Waiting for `npm test` to finish.
+Completed **T25 — Commerce coupon redemption caps, min-subtotal & CSV export hardening** on branch `release2`.
+
+### Files Changed
+- [store.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/commerce/store.ts):
+  - Added typed `CouponErrorCode` (`COUPON_EXPIRED`, `COUPON_MIN_SUBTOTAL`, `COUPON_USAGE_LIMIT`, plus `COUPON_EMPTY`, `COUPON_NOT_FOUND`, `COUPON_INACTIVE`, `COUPON_STACKING_DISALLOWED`, `COUPON_INVALID_VALUE`) and extended `CouponDefinition` with `minSubtotal`, `expiresAt`, `maxUses`, `usedCount`, and `maxUsesPerCustomer`.
+  - Updated `validateCouponFlashSaleStacking()`, `CommerceEngine.applyCoupon()`, `CommerceEngine.getCartTotals()`, and `CommerceEngine.placeOrder()` to deterministically enforce expiration (`[…, expiresAt)`), global `maxUses`, per-customer `maxUsesPerCustomer`, and `minSubtotal` (with backward-compatible fallback to `minOrder`) using an injectable clock / `nowMs`.
+  - Hardened `CommerceEngine.placeOrder()` to re-validate coupons atomically before deducting stock or recording an order, increment `usedCount` on successful redemption, preserve idempotent retries, and maintain the exact integer minor-unit invariant (`total === subtotal - discount + shipping + tax`).
+  - Added `ORDER_CSV_COLUMNS`, `exportOrdersToCsv()`, and `CommerceEngine.exportOrdersCsv()` passing every CSV header and customer/product/address/order cell through `sanitizeCsvCell()`.
+- [sales.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/sales.test.ts):
+  - Added 4 boundary test suites covering `expiresAt` (`COUPON_EXPIRED`), `minSubtotal` & legacy `minOrder` (`COUPON_MIN_SUBTOTAL`), global `maxUses` & per-customer `maxUsesPerCustomer` caps (`COUPON_USAGE_LIMIT`), checkout race/stock-preservation invariants, and CSV formula-injection neutralization (`=CMD|...`, `@SUM(...)`, `+HYPERLINK(...)`, `-2+3`, leading `\t`/`\r`).
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md):
+  - Marked `T25` as `[x]` in the Master Index table and task heading with commit `83d492e` and test summary.
+
+### Verification Results
+| Command | Result |
+| --- | --- |
+| `npx vitest run packages/core/tests/sales.test.ts packages/core/tests/core.test.ts` | Passed (`2` files, `56/56` tests: `15` sales + `41` core) |
+| `npm run typecheck` | Passed (exit `0`, all 6 workspaces) |
+| `npm run build` | Passed (exit `0`, all 6 workspaces) |
+| `npm test` | Passed (`17` files, `236/236` tests) |
+
+### Commits
+- `83d492e` — `feat(core): enforce coupon caps, minSubtotal, expiration, and CSV export sanitization (T25)`
+- `71f937f` — `docs: mark T25 done`

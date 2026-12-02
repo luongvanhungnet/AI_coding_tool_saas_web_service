@@ -1,0 +1,51 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+I've implemented the accessibility fixes across the Studio components and written `tests/e2e/a11y.spec.ts`. Now waiting for `typecheck`, `build`, `vitest`, and Playwright test discovery to finish.
+### T16 Status: Implementation Complete, Blocked on Host Playwright Verification Gate
+
+All Studio accessibility improvements and the Playwright test suite for `T16` are implemented and pass TypeScript typechecking, production builds, and Vitest unit tests. However, **`T16` was NOT marked `[x]` in [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md) and was NOT committed** because the mandatory Playwright verification command is blocked by missing OS shared libraries on this Linux host.
+
+---
+
+### Files Changed
+
+- [App.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/App.tsx): Added `role="dialog"`, `aria-modal="true"`, accessible labels, `Escape` dismissal, and trigger focus restoration for the desktop AI Assistant drawer and mobile slide-up sheets; added `aria-label` to the notice dismiss and mobile sheet close buttons; added `aria-expanded` on mobile navigation drawer triggers.
+- [TopToolbar.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/components/TopToolbar.tsx): Added explicit `aria-label` on all icon-only and responsive-hidden-label buttons (`ai-toggle-btn`, `new-project-btn`, mode tabs, viewport buttons, `undo-btn`, `redo-btn`, `save-btn`, `import-btn`, `export-menu-btn`, `settings-btn`); added `role="dialog"`, `aria-modal="true"`, `aria-labelledby`, capture-phase `Escape` handling, and trigger focus restoration for the New Project modal, Project Settings modal, and Export menu; routed `ai-toggle-btn` to open the mobile AI sheet on viewports `< 768px`.
+- [AiAssistantPanel.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/components/AiAssistantPanel.tsx): Added explicit `aria-label` to the settings toggle (`ai-settings-btn`) and close button (`ai-close-btn`). *(Pre-existing uncommitted `AbortController` changes in this file were preserved.)*
+- [RightInspector.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/components/RightInspector.tsx): Added explicit `aria-label` to the remove-component and remove-action buttons and `aria-pressed` to inspector sub-tabs.
+- [LeftSidebar.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/components/LeftSidebar.tsx), [DesignCanvas.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/components/DesignCanvas.tsx), [DataManager.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/components/DataManager.tsx), [PublishPanel.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/components/PublishPanel.tsx), [StoreManagementPanel.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/components/StoreManagementPanel.tsx): Added explicit `aria-label` to all remaining icon-only buttons uncovered during the `apps/studio/src/components/` audit.
+- [LivePreview.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/components/LivePreview.tsx) & [index.css](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/index.css): Added `motion-reduce:animate-none` on the `animate-pulse` status indicator and a `@media (prefers-reduced-motion: reduce)` rule disabling infinite animations and smooth-scroll motion.
+- [a11y.spec.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/tests/e2e/a11y.spec.ts) (new): Playwright suite covering Desktop (`1440x900`) and Mobile (`390x844`) viewports for zero empty accessible names across views/dialogs, keyboard-only `Tab`/`Enter`/`Escape` drawer/modal focus restoration and primary tab switching (`Design`, `Preview`, `Commands`, `Data`, `Publish`), and `prefers-reduced-motion: reduce` verification.
+
+---
+
+### Verification Commands & Results
+
+| Command | Result | Details |
+| --- | :---: | --- |
+| `npm run typecheck` | PASS (`0`) | All 6 workspaces passed (`core`, `templates`, `generator`, `server`, `build-agent`, `studio`) |
+| `npm run build` | PASS (`0`) | All 6 workspaces built cleanly; Studio main chunk `72.31 kB` (no `> 500 kB` warnings) |
+| `npm test` | PASS (`0`) | 16/16 test files, 110/110 Vitest tests passed |
+| `npx playwright test --list tests/e2e/a11y.spec.ts tests/e2e/mvp.spec.ts` | PASS (`0`) | 9 tests discovered (6 in `a11y.spec.ts`, 3 in `mvp.spec.ts`) |
+| `npx playwright test tests/e2e/a11y.spec.ts tests/e2e/mvp.spec.ts` | **BLOCKED (`1`)** | Chromium fails to launch due to missing OS shared libraries |
+
+### Blocker Details
+
+Playwright's Chromium binary (`/home/devadmin/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell`) exits with code `127`:
+
+```text
+error while loading shared libraries: libatk-1.0.so.0: cannot open shared object file: No such file or directory
+```
+
+`ldd` shows 9 missing system libraries (`libatk-1.0.so.0`, `libatk-bridge-2.0.so.0`, `libXcomposite.so.1`, `libXdamage.so.1`, `libXfixes.so.3`, `libXrandr.so.2`, `libgbm.so.1`, `libasound.so.2`, `libatspi.so.0`), and `sudo` requires interactive authentication on this host.
+
+**To unblock and complete `T16`:**
+1. Install Playwright OS dependencies as an administrator:
+   ```bash
+   sudo npx playwright install-deps chromium
+   ```
+2. Re-run the Playwright gate:
+   ```bash
+   npx playwright test tests/e2e/a11y.spec.ts tests/e2e/mvp.spec.ts
+   ```
+3. Once green, mark `T16` as `[x]` in [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md) and commit the `T16` files.

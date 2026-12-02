@@ -1,0 +1,26 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+Earlier background run is stale; I'll wait and rerun all gates after.
+Waiting for the gates to finish.
+The existing timer (task-27) will wake me when task-22 finishes or after 90s.
+All gates pass. Commit, then update TASK.md.
+T05 is done and committed on the current branch, and `TASK.md` now marks it `[x]` in both the Master Index table and the task heading. The verification command, `npm run typecheck`, `npm run build` and `npm test` all exited 0. I didn't run `npm run test:e2e`, since T05 doesn't touch the studio or e2e tests.
+
+The 16 tests in `core.test.ts` passed (81 across the repo). I did not write the tests first, so the usual test-first step was skipped. The SHA and test counts are in the `TASK.md` lines.
+
+**Changes**
+- **`packages/core/src/schema/migration.ts`**:
+  - **Pipeline:** `MIGRATION_STEPS` is now a typed ordered list: `0.9.0→1.0.0` (the old inline normalization) and `1.0.0→1.1.0` (a no-op version bump).
+  - **Version errors:** `UnsupportedSchemaVersionError` is thrown for a newer major version such as `2.0.0` and for malformed version strings.
+  - **Newer minors:** a newer minor within the same major, such as `1.9.0`, parses with a "newer" warning.
+  - **Purity:** `migrateProject()` runs `stripSecrets()` and then `structuredClone`, so the caller's input is never mutated. It stays idempotent.
+- **`packages/core/src/schema/project.ts`**: `CURRENT_SCHEMA_VERSION` is now `1.1.0`.
+- **`packages/core/tests/core.test.ts`**: the existing assertion now expects `1.1.0`. New fixture tests cover:
+  - step ordering
+  - a `0.9.0` project with missing component defaults
+  - a `1.0.0` project with a legacy string theme
+  - secret stripping, input immutability and idempotency
+  - a rejected `2.0.0` payload and a warned `1.9.0` payload
+
+Every step runs on every input, whatever its stamped version. That means legacy-shaped payloads stamped `1.0.0` or newer still parse, as they did before, which covers the "existing projects keep parsing" invariant.
+
+I left the other uncommitted changes in `apps/` and the untracked `nightly_runner.sh`, `HANDOVER.md` and `.nightly_logs/` unstaged.

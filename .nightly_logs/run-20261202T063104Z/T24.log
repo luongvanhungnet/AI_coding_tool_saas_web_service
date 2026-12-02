@@ -1,0 +1,27 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+I implemented `verifyTemplateLock()` and its supporting lockfile verification types, and all 41 tests in `packages/core/tests/core.test.ts` pass. Waiting for the workspace-wide `npm run typecheck` task to complete before running `npm run build` and `npm test`.
+`npm run typecheck` passed across all 6 workspaces. Waiting for `npm run build` to complete before running `npm test`.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+`npm run build` succeeded across all workspaces. Waiting for `npm test` to finish.
+Completed **T24 — Template lockfile integrity verifier (`verifyTemplateLock`)** on branch `release2`.
+
+### Files Changed
+- [types.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/registry/types.ts#L187-L212): Defined `TemplateLockEntry`, `TemplateLockFile`, `TemplateLockVersionMismatch`, and `TemplateLockVerificationResult`.
+- [registry.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/registry/registry.ts#L240-L497):
+  - Implemented and exported `verifyTemplateLock(project, lockfile, registry)` (re-exported via [index.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/index.ts#L4-L5)) plus `TemplateRegistry.prototype.verifyTemplateLock(project, lockfile)`.
+  - Preserved `generateTemplateLock()` output format identically.
+  - Added semver parsing allowing minor/patch updates within the same major version (with warnings) while flagging major-version drift and malformed versions in `versionMismatches`.
+  - Added detection for missing lockfile entries, unknown template IDs (in project or lockfile), canonical/alias resolution (in both project components and lockfile keys), and tampered lockfile metadata (`lockfileVersion`, `projectId`, `category`, `dependencies`, `requires`, plus `assertSafeObject()` prototype-pollution protection).
+- [core.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/core.test.ts#L1780-L2121): Added 6 unit tests covering valid lockfiles & format compatibility, semver minor/patch compatibility, major-version drift & malformed semver, missing/unknown templates, alias resolution, and tampered lockfiles/prototype pollution.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md#L59): Marked `T24` as `[x]` in the Master Index table and task heading.
+
+### Verification Results
+1. `npx vitest run packages/core/tests/core.test.ts` (before implementation) — confirmed 6 new tests failed (`verifyTemplateLock` missing).
+2. `npx vitest run packages/core/tests/core.test.ts` (after implementation) — **41 passed (41)**.
+3. `npm run typecheck` — exited `0` across all 6 workspaces (`core`, `templates`, `generator`, `server`, `build-agent`, `studio`).
+4. `npm run build` — exited `0` across all 6 workspaces.
+5. `npm test` — **17 test files passed, 232 tests passed (232)**.
+
+### Commits
+- `665cd8d` — `feat(core): add verifyTemplateLock integrity verifier (T24)`
+- `b08b92f` — `docs: mark T24 done`

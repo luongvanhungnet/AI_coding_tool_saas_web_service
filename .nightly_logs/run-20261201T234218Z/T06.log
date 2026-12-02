@@ -1,0 +1,28 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+Meanwhile, add tests.
+I'll collect IDs generically by walking the project for `components` records.
+Add tests meanwhile.
+Now the full gate.
+root agent idle; waiting up to 1h0m0s for 3 background task(s)
+Waiting for the gate to finish.
+I'll end the turn and wait for the notification.
+Waiting on the full test run.
+T06 is finished and committed on `release2`. The linter and the new `--check` / `--json` flags are in, and every verification command exited 0.
+
+- **Linter:** `lintCommandScript` is in the new `packages/core/src/commands/linter.ts` and exported from `index.ts`. It returns `{ valid, errors, warnings }` with line numbers and all six rule codes.
+- **Component refs:** for `START` / `CREATE_APP` project templates, the linter does a pure in-memory apply to discover their implicit component IDs. Without that, refs like `ec_hero` in the example scripts were flagged as unresolved.
+- **Line numbers:** the parser doesn't record a line per command, so I map commands back to source lines by re-parsing the script. If that mapping fails, a diagnostic falls back to line 1.
+- **`scripts/compile-dsl.mjs`:** `--check` lints, then dry-runs `applyCommands` without writing anything. `--json` prints the report to stdout, and either flag exits 1 on errors. The positional usage is unchanged.
+- **Tests:** I added 3 tests to `packages/core/tests/core.test.ts` covering syntax errors, secret literals, and unknown templates plus unresolved refs.
+
+**Results:**
+- `npx vitest run packages/core/tests/core.test.ts`: 19 tests pass.
+- `npm run dsl:compile -- --check --json` on `examples/ecommerce.dsl.md` and `examples/ecommerce-advanced.dsl.md`: both return `valid: true`.
+- `npm run typecheck`, `npm run build`: both pass.
+- `npm test`: 84 tests pass.
+- I didn't run `npm run test:e2e`, since the task doesn't touch `apps/studio` or `tests/e2e`.
+
+The T06 row in the `TASK.md` Master Index table is now `[x]`, with commit `a7bd313` and "84 tests" appended. I appended the same note to the T06 heading. The note went in as an extra cell at the end of the table row, which you may want to tidy.
+
+The task commit is `a7bd313` and the `TASK.md` update is `d8c8ea6`. I didn't stage `nightly_runner.sh`, `HANDOVER.md`, `.nightly_logs/`, or the unrelated modified server and studio files.
+Nothing more to do on that timer. Task-31, the full verification run, finished earlier and passed. T06 is complete and committed as `a7bd313` and `d8c8ea6`.

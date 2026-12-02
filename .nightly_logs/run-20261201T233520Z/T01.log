@@ -1,0 +1,27 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+Implement.
+Table row needs a closing pipe.
+T01 is done and committed on `release2` as `324dfa1`. I marked it `[x]` in [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md) in a separate commit, in both the Master Index row and the task heading.
+
+**Changes** (in `apps/server`; `index.ts` already passed the env values, so I left it alone)
+- **`src/db.ts`:** `StudioDatabase` now takes `defaultModel` and `defaultBaseUrl`. A fresh database seeds from them and falls back to the old hardcoded values. The schema is unchanged, so existing `studio.sqlite` files still work. Saved `PUT /api/ai/config` overrides are untouched.
+- **`src/app.ts`:**
+  - `createServer` passes `envModel` and `envBaseUrl` into the database.
+  - `POST /api/ai/test` now sends `max_tokens: 64`. It returns 502 unless `choices[0].message` has non-empty `content` or `reasoning_content`. That covers empty or malformed JSON payloads.
+  - `availableModels` now lists `deepseek-flash`, `deepseek-chat`, `deepseek-reasoner` and `deepseek-v4-pro`, plus the configured model if it's custom.
+  - I did not add the optional `GET /models` cache.
+- **`tests/server.test.ts`:** two new tests cover:
+  - A fresh database inherits the env model and base URL, and the extra models appear in the config.
+  - A `PUT` override survives a server restart.
+  - The test endpoint accepts a reasoning-only response and sends `max_tokens: 64`.
+  - It returns 502 for empty content, `{}` and non-JSON bodies.
+
+**Verification**
+- `npx vitest run apps/server/tests/server.test.ts`: 10 of 10 tests pass.
+- `npm test`: 69 of 69 tests pass.
+- `npm run typecheck`: exits 0. My first run failed in `packages/templates` because I ran it at the same time as `npm run build`. A clean rerun passed.
+- `npm run build`: passes.
+- I skipped `test:e2e` because nothing in `apps/studio` or `tests/e2e` changed.
+- I didn't write a test that fails on the old code first, so the failing-before step wasn't done.
+
+I did not stage `nightly_runner.sh`, `HANDOVER.md` or `.nightly_logs/`. No secrets were printed or committed.

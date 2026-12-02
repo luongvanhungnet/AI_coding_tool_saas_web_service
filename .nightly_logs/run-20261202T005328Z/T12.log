@@ -1,0 +1,21 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+I have implemented the T12 changes (Vietnamese NFD + `đ/Đ -> d` diacritic-folded tokenization, deterministic BM25 chunk scoring, strict post-LLM citation verification with support-ticket handoff fallback, and sensitive/table/`.env` exclusion guards) and verified all 12 tests pass in [supportChat.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/supportChat.test.ts). Waiting for the full `npm run typecheck && npm run build && npm test` verification run to complete.
+Completed **T12 — RAG BM25 retrieval, Vietnamese diacritic folding & citation verifier** on branch `release2`.
+
+### Files Changed
+- [supportChatContract.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/supportChatContract.ts): Added `SupportChatChunk`, `SupportChatRankedChunk`, `SupportChatCitationVerification`, optional `chunkId` on `SupportChatCitation`, `ticketEndpoint` on `SupportChatFallbackInfo`, and BM25 defaults (`minScore: 0.8`, `bm25K1: 1.5`, `bm25B: 0.75`, `maxChunkChars: 900`).
+- [supportChatEmitter.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/supportChatEmitter.ts):
+  - Hardened deterministic Unicode/Vietnamese folding (`NFD` combining-mark stripping + `đ/Đ -> d`) and token normalization in `foldUnicode()` / `tokenizeUnicode()`, plus enriched storefront policy keywords for Vietnamese shipping/returns/VNPay queries.
+  - Added deterministic semantic markdown chunking (`chunkSupportDoc()`, `buildSupportChunks()`) and field-weighted Okapi BM25 chunk scoring (`scoreBm25Chunks()`, `rankSupportChunks()`, and BM25-backed `rankSupportDocs()`).
+  - Added exported post-LLM citation verifier (`verifyCitations()`) strictly validating returned citation IDs against only the retrieved top-K public chunks included in the bounded prompt context; strips hallucinated/out-of-top-K/invalid IDs and triggers the safe support-ticket handoff fallback (`status: 'fallback'`, `fallbackHumanSupport: true`, `humanSupport.ticketEndpoint: '/api/support/tickets'`) when zero valid citations survive. Also removed the duplicate `redirect: 'error'` fetch option.
+  - Added strict sensitive/admin/customer-table and `.env`/secret exclusion guards (`isPublicIndexableDoc()`, `SAFE_MD_FILENAME_RE`, `FORBIDDEN_EXACT_NAMES`, `FORBIDDEN_DOC_ID_OR_SOURCE_RE`, `SENSITIVE_CONTENT_PATTERNS`) enforced across both `loadCuratedDocs()` and programmatic `docs` inputs.
+- [supportChat.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/supportChat.test.ts): Added 3 test suites covering Vietnamese diacritic-less BM25 chunk retrieval (`"chinh sach doi tra"`, `"doi tra hang"`, `"giao hang"`, `"thanh toan vnpay"`), strict post-LLM citation verification + empty-evidence support-ticket handoff, and exclusion of sensitive/admin/customer tables and `.env` keys from the RAG index.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md): Marked `T12` as `[x]` in both the Master Index table and task heading.
+
+### Verification & Commits
+- `npx vitest run packages/generator/tests/supportChat.test.ts`: **12/12 passed**
+- `npm run typecheck`: **passed** (all 6 workspaces)
+- `npm run build`: **passed** (all 6 workspaces)
+- `npm test`: **15/15 test files, 101/101 tests passed**
+- Commits: `b1346c9` (`feat(generator): RAG BM25 chunk retrieval, Vietnamese diacritic folding & citation verifier (T12)`) and `199eb83` (`docs: mark T12 done`).

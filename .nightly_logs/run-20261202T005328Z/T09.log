@@ -1,0 +1,32 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+I implemented `server/migrations.mjs` and wired the idempotent migration runner and `--migrate-only` CLI flag into generated `server/index.mjs` in [exports.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/exports.ts). I'm running the generator test suite now to verify all migration and full-stack checks pass.
+Adjusted the order count assertion for the seeded demo order in [generator.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/generator.test.ts) and re-running the generator test suite.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+All 5 tests in [generator.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/generator.test.ts) passed. I'm now running `npm run typecheck` and `npm run build` across all workspaces.
+`npm run typecheck` and `npm run build` passed across all workspaces. Running the full `npm test` suite now.
+Completed **T09 — Idempotent SQLite migration runner in exported full-stack stores** on branch `release2`.
+
+### Files Changed
+- [exports.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/exports.ts)
+  - Added `buildServerMigrationsModule()` to emit `server/migrations.mjs` with deterministic SHA-256 checksum verification (`computeMigrationChecksum`), ASCII-sorted `*.sql` discovery (`listMigrationFiles`), `schema_migrations (id TEXT PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL)` initialization (`ensureMigrationsTable`), and per-file transactional execution with rollback on error (`runMigrations`).
+  - Wired `server/index.mjs` to execute `runMigrations({ db, migrationsDir })` on startup (replacing ad-hoc inline `CREATE TABLE` calls) and added CLI flag handling for `node server/index.mjs --migrate-only` to run migrations, close SQLite cleanly, and exit `0` without binding an HTTP port.
+  - Added `"migrate": "node server/index.mjs --migrate-only"` (and `node index.mjs --migrate-only`) scripts to generated `package.json` and `server/package.json`.
+- [generator.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/generator.test.ts)
+  - Added a live end-to-end migration test verifying:
+    - Running `node server/index.mjs --migrate-only` twice on the same SQLite DB while `PORT` is occupied (proving no HTTP port is bound) and validating `schema_migrations` rows and idempotency.
+    - Persisting real products, users, orders, and audit logs across `--migrate-only` runs and full server restarts.
+    - Adding `002_test.sql` and verifying it executes strictly once across repeated migration runs.
+    - Rolling back partial DDL/DML cleanly when a broken migration (`003_broken.sql`) fails.
+    - Rejecting tampered migration checksums with a clear startup error on both `--migrate-only` and normal server startup.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md)
+  - Marked `T09` as `[x]` in the Master Index table and task heading with commit SHA `437f3e2` and test summary.
+
+### Verification Results
+- `npx vitest run packages/generator/tests/generator.test.ts` — **Passed** (1 file, 5/5 tests)
+- `npm run typecheck` — **Passed** (all 6 workspaces exited `0`)
+- `npm run build` — **Passed** (all 6 workspaces built cleanly)
+- `npm test` — **Passed** (15/15 test files, 95/95 tests)
+
+### Commits
+- `437f3e2` — `feat(generator): idempotent SQLite migration runner in exported full-stack stores (T09)`
+- `b5a7571` — `docs: mark T09 done`

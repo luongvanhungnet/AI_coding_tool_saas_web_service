@@ -1,0 +1,26 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+My replace hit two places; fix.
+Stale dist; build first, then typecheck.
+root agent idle; waiting up to 1h0m0s for 2 background task(s)
+Waiting for task-19 to finish.
+I'll end my turn and wait for the notification.
+Tests are running; waiting for completion.
+Check whether these fail without my changes (the tree already had other uncommitted edits).
+T04 is implemented and committed as `398898b`, but I did not mark it `[x]` in `TASK.md`. The required `npm run test:e2e` gate fails here, and I think the cause is the environment rather than my change.
+
+**Changes**
+- **Diff utility:** `packages/core/src/ai/auditSpec.ts` now has `summarizeProjectDiff(before, after)`. It reports added and removed pages, added, removed and updated component IDs, and collections whose seed counts changed. I added an optional `diff` field to the attempt schema, so `ProjectAuditResult` still validates.
+- **Bounded feedback:** `apps/server/src/audit/handler.ts` adds `buildFeedback` with a 16 KB default byte budget, configurable through a third constructor argument. It keeps the full baseline and the latest attempt's errors, and compacts earlier attempts. Each attempt now carries its `diff`.
+- **Cleanup:** `apps/server/src/audit/verifyProject.ts` already removed the temp directory and closed the browser in `finally`. I added an explicit browser-context close there.
+- **Tests:** `apps/server/tests/projectAudit.test.ts` has three new tests for diff accuracy, feedback truncation under large attempt histories, and temp-dir cleanup when the verifier throws.
+
+**Verification**
+- `npx vitest run apps/server/tests/projectAudit.test.ts`: 5 of 5 pass.
+- `npm run build`: passes.
+- `npm run typecheck`: passes. It failed first because the core package's built output was stale, and passed after `npm run build`.
+- `npm test`: 15 files, 76 tests pass.
+- `npm run test:e2e`: 8 of the e2e tests fail, three in `mvp.spec.ts` and five in `projectAudit.spec.mts`. The error I saw was `browserType.launch: Target page, context or browser has been closed`, which looks like Chromium not launching in this sandbox. I did not run the e2e suite without my changes, so I haven't confirmed these fail on the base commit too.
+
+The working tree already had other uncommitted edits (`app.ts`, `db.ts`, `server.test.ts`, `AiAssistantPanel.tsx`). I left them alone and staged only the four T04 files. I did not stage `nightly_runner.sh`, `HANDOVER.md` or `.nightly_logs/`.
+
+Once e2e runs in an environment where Chromium launches, flip `T04` to `[x]` in the Master Index table and the task heading.

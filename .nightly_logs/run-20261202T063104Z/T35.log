@@ -1,0 +1,25 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+I've implemented the deterministic canonicalization and sorted file-map/ZIP fixes in [generate.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/generate.ts) and [exports.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/exports.ts), added the T35 tests in [generator.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/generator.test.ts), and am running the full `generator.test.ts` suite now.
+All 18 tests in [generator.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/generator.test.ts) passed. I'm now running `npm run typecheck && npm run build`.
+`npm run typecheck` and `npm run build` both passed. Running the full `npm test` suite now.
+Completed **T35 — Deterministic `generateAppFiles()` hash & zero-placeholder-import audit** on branch `release2`.
+
+### Files Changed
+- [generate.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/generate.ts): Added `canonicalizeJsonValue()`, `sortFileMap()`, `normalizeProjectForGeneration()` (preserving `stripSecrets()`), and `resolveDeterministicTimestamp()`. Sorted `files` keys, `package.json`/`package-lock.json` script and dependency maps, `dependencies` return array, `src/projectData.ts` payload keys, `template-lock.json` timestamp, and `src/data/storePolicies.ts` fallback timestamp so no wall-clock `new Date()` leaks into generated artifacts.
+- [exports.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/exports.ts): Applied `normalizeProjectForGeneration()`, `sortFileMap()`, and canonicalized `package.json`/`package-lock.json` scripts & dependencies across `generateFullStackBundle()`, `generateBuildAgentFiles()`, `exportProjectJson()`, and `exportCommandTxt()`. Passed deterministic `updatedAt`-derived timestamps to `buildPoliciesJson()`, sorted demo media fetches, and stamped JSZip entries with deterministic `date` + `createFolders: false` in `generateSourceZip()` and `generateFullStackZip()`.
+- [generator.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/generator.test.ts): Added the `T35` suite covering:
+  1. Byte-identical SHA-256 hashes and lexicographically sorted file/dependency keys across repeated runs, deeply reversed object key insertion orders, distinct fake system clocks (including ZIP archives), and empty `updatedAt` fallbacks.
+  2. `stripSecrets()` enforcement across all exported artifacts with hash identity against clean projects.
+  3. TypeScript AST static import-resolution audit (`import`, `export ... from`, dynamic `import()`, `require()`, and `index.html` script entries) across all 15 `CompleteProject` presets, empty, auth-only, product-detail-only, and all 85 non-CompleteProject templates combined (both standalone and full-stack bundles), verifying zero unresolved relative imports and zero undeclared/placeholder bare imports.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md): Marked `T35` as `[x]` in the Master Index and task heading (`commit ce1d0d0, 18 generator / 266 total`).
+
+### Verification Results
+- `npx vitest run packages/generator/tests/generator.test.ts` — **PASS** (18/18 tests)
+- `npm run typecheck` — **PASS** (all 6 workspaces exited `0`)
+- `npm run build` — **PASS** (all 6 workspaces built cleanly)
+- `npm test` — **PASS** (17/17 test files, 266/266 tests)
+
+### Commits
+- `ce1d0d0` — `feat(generator): enforce deterministic file maps, ZIP timestamps, and static import audit (T35)`
+- `7bb9cc1` — `docs: mark T35 done`

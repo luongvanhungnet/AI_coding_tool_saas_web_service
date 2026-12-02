@@ -1,0 +1,26 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+I'm running the baseline `packages/generator` test suite before adding the new backup/restore integration tests.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+I implemented `scripts/backup.mjs` and `scripts/restore.mjs` in [exports.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/exports.ts) and wired `"backup"` / `"restore"` into the generated `package.json`. Running the `packages/generator` test suite now to verify.
+The generator backup/restore integration test passed. I added edge-case checks for missing checksums, default backup invocation, and symlink-safe entry detection, and I'm now running the full verification gate (`vitest`, `typecheck`, `build`, and `npm test`).
+Completed **T11 — Cross-platform `backup.mjs` & `restore.mjs` with SHA-256 verification** on branch `release2`.
+
+### Changes Made
+- [exports.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/src/exports.ts):
+  - Added `buildBackupScript()` emitting `scripts/backup.mjs`, using SQLite `VACUUM INTO ?` (safe on live WAL-mode databases with `busy_timeout = 5000`), verifying `PRAGMA quick_check`, atomically writing `<outDir>/store-<timestamp>.sqlite` and `<outDir>/store-<timestamp>.sqlite.sha256` (`sha256sum`-compatible), and rejecting path traversal / NUL bytes / symlink escapes outside the app root.
+  - Added `buildRestoreScript()` emitting `scripts/restore.mjs --from <backup.sqlite>`, enforcing strict path-containment and symlink-escape checks, verifying `.sha256` checksum (constant-time comparison + filename check) and `PRAGMA integrity_check` before touching the live DB, backing up the previous DB to `server/app-data.sqlite.pre-restore.bak`, atomically replacing the target DB, clearing stale `-wal`/`-shm` sidecars, and running post-restore `PRAGMA quick_check`.
+  - Wired `"backup": "node scripts/backup.mjs"` and `"restore": "node scripts/restore.mjs"` into the generated `package.json`, updated `HOSTING_GUIDE.md`, and preserved `backup.bat` intact for Windows.
+- [generator.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/generator/tests/generator.test.ts):
+  - Added an end-to-end integration test booting a live generated store, creating and shipping orders, running `scripts/backup.mjs` while the server is active in WAL mode, confirming the live server remains writable and ready, mutating/deleting orders, verifying fail-closed rejection on path traversal (`../`, outside absolute path, symlink escape), tampered backup bytes, tampered `.sha256`, and missing `.sha256`, then restoring via `scripts/restore.mjs`, asserting `.pre-restore.bak` creation, and confirming original orders and stock are restored on reboot.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md):
+  - Marked `T11` as `[x]` in the Master Index table and task heading with commit `f86de4a` and test counts.
+
+### Verification Results
+- `npx vitest run packages/generator/tests/generator.test.ts` — **passed** (`1` file, `6/6` tests)
+- `npm run typecheck` — **passed** (exit `0`)
+- `npm run build` — **passed** (exit `0`)
+- `npm test` — **passed** (`15/15` test files, `98/98` tests)
+
+### Commits
+- `f86de4a` — `feat(generator): cross-platform backup.mjs & restore.mjs with SHA-256 verification (T11)`
+- `8dfa865` — `docs: mark T11 done`

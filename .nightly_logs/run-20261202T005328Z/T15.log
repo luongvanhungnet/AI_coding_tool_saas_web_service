@@ -1,0 +1,32 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Running the templates test suite, full workspace typecheck, and full build now; waiting for the build to complete.
+`typecheck` and `build` succeeded across all workspaces with zero chunk warnings. Running the full Vitest suite (`npm test`) now.
+Completed **T15 — Eliminate 1.46 MB Studio bundle bloat (replace `lucide-react` wildcard)** on branch `release2`.
+
+### Files Changed
+- [helpers.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/templates/src/runtime/helpers.tsx): Replaced `import * as LucideIcons from 'lucide-react'` with explicit named icon imports and an exported `ICON_MAP` covering every icon used across all 100 templates, starter projects, and DSL examples, plus an exported `FALLBACK_ICON` (`HelpCircle`) and prototype-safe lookup (`Object.prototype.hasOwnProperty.call`) in `renderLucideIcon()`.
+- [App.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/src/App.tsx): Lazy-loaded `StoreManagementPanel`, `PublishPanel`, `AiAssistantPanel`, and `CommandEditor` via `React.lazy` + `Suspense` with a `PanelLoadingFallback` status placeholder.
+- [vite.config.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/studio/vite.config.ts): Added `build.rollupOptions.output.manualChunks` splitting `react-vendor`, `dnd-vendor`, `icons-vendor`, `data-vendor`, `zip-vendor`, `core-lib`, `templates-lib`, `generator-emitters`, `generator-core`, and `studio-app` (preserving async chunks for the 4 lazy-loaded panels with zero circular chunk warnings).
+- [templates.test.tsx](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/templates/tests/templates.test.tsx): Added automated regression test verifying no wildcard `lucide-react` import exists in `helpers.tsx`, every icon referenced in `packages/templates/src`, all 100 template manifests, all complete starter projects, and `examples/*.dsl.md` exists in `ICON_MAP` and renders `<svg>`, and unknown/prototype-key/empty names safely render `<svg>`.
+- [KNOWN_ISSUES.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/KNOWN_ISSUES.md): Updated section `#3` with the measured post-optimization chunk breakdown.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md): Marked `T15` `[x]` in both the Master Index table and task heading (`619f86e`).
+
+### Commits
+- `619f86e` — `perf(studio): eliminate lucide-react wildcard bloat & code-split Studio bundles (T15)`
+- `e893c4d` — `docs: mark T15 done`
+
+### Verification Results
+- `npx vitest run packages/templates/tests/templates.test.tsx`: **Passed** (`5/5` tests).
+- `npm --workspace=@templateforge/studio run build`: **Passed** with **0 Vite `> 500 kB` chunk warnings** and **0 circular chunk warnings**:
+  - Baseline before T15: single `index-*.js` chunk of **2,164.68 kB** (**489.77 kB** gzip).
+  - Post-optimization:
+    - Entry `index-*.js`: **1.26 kB** (**0.67 kB** gzip)
+    - `studio-app-*.js`: **67.59 kB** (**17.17 kB** gzip)
+    - Lazy panels: `CommandEditor` **5.87 kB** (`2.50 kB` gzip), `PublishPanel` **15.74 kB** (`4.11 kB` gzip), `AiAssistantPanel` **18.02 kB** (`5.63 kB` gzip), `StoreManagementPanel` **19.47 kB** (`4.74 kB` gzip)
+    - Vendors & workspace libs: `dnd-vendor` **43.68 kB** (`14.63 kB` gzip), `icons-vendor` **51.94 kB** (`10.37 kB` gzip), `data-vendor` **89.15 kB** (`22.94 kB` gzip), `zip-vendor` **97.30 kB** (`30.19 kB` gzip), `core-lib` **126.16 kB** (`35.31 kB` gzip), `react-vendor` **143.08 kB** (`45.84 kB` gzip), `generator-emitters` **182.25 kB** (`35.93 kB` gzip), `templates-lib` **206.76 kB** (`45.08 kB` gzip), `generator-core` **355.01 kB** (`85.23 kB` gzip)
+  - Programmatic bundle invariant check confirmed every JS chunk is `< 500 kB` uncompressed and `< 160 kB` gzipped.
+- `npm run typecheck`: **Passed** across all 6 workspaces.
+- `npm run build`: **Passed** across all 6 workspaces.
+- `npm test`: **Passed** (`16/16` test files, `110/110` tests).
+- `npm run test:e2e`: Blocked on this host by missing OS shared library (`libatk-1.0.so.0: cannot open shared object file: No such file or directory` when launching Playwright's `chrome-headless-shell`). All pre-existing unrelated working-tree files (`apps/server/*`, `apps/studio/src/components/AiAssistantPanel.tsx`, `nightly_runner.sh`, `HANDOVER.md`, `.nightly_logs/`) were left untouched and unstaged.

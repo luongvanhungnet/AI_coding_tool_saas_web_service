@@ -1,0 +1,28 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+Running `npm run typecheck && npm run build` now; waiting for it to finish before running the full test suite.
+`npm run typecheck` and `npm run build` passed. Running `npm test` now and waiting for completion.
+Completed **T26 — AES-256-GCM key rotation & tamper/wrong-key error handling** on branch `release2`.
+
+### Files Changed
+- [crypto.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/server/src/crypto.ts):
+  - Added typed `SecretDecryptionError` (`MALFORMED_ENVELOPE` | `INVALID_KEY` | `AUTH_FAILED`) with static error messages that never leak plaintext, ciphertext, or key material.
+  - Hardened AES-256-GCM envelope parsing with strict canonical base64 validation and exact 12-byte IV / 16-byte auth tag length enforcement (`authTagLength: 16`).
+  - Added key-based primitives and key-rotation helpers: `generateMasterKey`, `normalizeMasterKey`, `loadMasterKey`, `writeMasterKey` (atomic temp-file + `renameSync` with `0o600`), `loadOrCreateMasterKey`, `encryptSecretWithKey`, `decryptSecretWithKey`, `rotateEncryptionKey`, and `reencryptSecret`.
+  - Updated `decryptSecret()` to fail closed when `.secret.key` is missing instead of silently creating a new key file.
+- [db.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/server/src/db.ts):
+  - Added `StudioDatabase.rotateMasterKey()` and `StudioDatabase.reencryptStoredApiKey()` to re-encrypt `ai_settings.encrypted_api_key` and update `.secret.key` inside a `BEGIN IMMEDIATE` transaction with rollback and key-file restoration on failure.
+- [server.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/apps/server/tests/server.test.ts):
+  - Added 5 unit/integration tests covering round-trip encryption with unique IVs, key rotation (`rotateEncryptionKey` / `reencryptSecret`), tampered ciphertext/IV/auth tag rejection, truncated auth tag & malformed envelope rejection, wrong/missing master key failure without secret leakage, and `StudioDatabase` rotation + rollback safety.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md):
+  - Marked `T26` as `[x]` in the Master Index table and task heading.
+
+### Verification Results
+- `npx vitest run apps/server/tests/server.test.ts` — exited `0` (`19/19` tests passed).
+- `npm run typecheck` — exited `0` (all 6 workspaces).
+- `npm run build` — exited `0` (all 6 workspaces).
+- `npm test` — exited `0` (`17/17` test files, `241/241` tests passed).
+
+### Commits
+- `66ba46d` — `feat(server): add AES-256-GCM key rotation and SecretDecryptionError handling (T26)`
+- `027e7d0` — `docs: mark T26 done`

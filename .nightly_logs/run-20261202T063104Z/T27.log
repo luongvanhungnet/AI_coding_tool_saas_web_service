@@ -1,0 +1,27 @@
+warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); continuing in the default mode.
+root agent idle; waiting up to 1h0m0s for 1 background task(s)
+I wrote 4 new failing unit tests in [core.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/core.test.ts) covering deterministic ID tie-breaking, exact ID/alias/tag boosts, empty-query fallback, and `maxResults`/`maxPromptChars` budget truncation, then implemented the hardened retriever in [retriever.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/ai/retriever.ts). All 45 core tests pass; waiting for `npm run typecheck && npm run build` to finish.
+`npm run typecheck` and `npm run build` both passed. Running the full `npm test` suite now.
+Completed **T27 — Relevant-template retriever determinism, alias boost & budget cap** on branch `release2`.
+
+### Files Changed
+- [retriever.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/src/ai/retriever.ts)
+  - Exported `RetrieveTemplatesOptions`, `DEFAULT_RETRIEVER_MAX_RESULTS` (`18`), and `DEFAULT_RETRIEVER_MAX_PROMPT_CHARS` (`16_000`) while keeping numeric 3rd-argument backward compatibility in `retrieveRelevantTemplates()`.
+  - Replaced locale-dependent `localeCompare()` with locale-independent ASCII ascending tie-breaking (`compareAscii`) on template IDs and property names.
+  - Added dotted/versioned identifier extraction (`extractQueryTokens`) with strong exact canonical template ID (`+100`) and exact alias (`+80`, including registry-resolved aliases and `@version` suffixes) boosts, exact tag matching (`+8`), and partial alias token matching (`+4`).
+  - Added strict monotonic prefix truncation enforcing both `maxResults` and `maxPromptChars` (`JSON.stringify(selected).length <= maxPromptChars`), plus deterministic empty/whitespace/punctuation query fallback.
+- [core.test.ts](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/packages/core/tests/core.test.ts#L2127-L2337)
+  - Added 4 unit tests verifying deterministic ASCII tie-breaking across registration/property orders, exact ID/alias/tag boosts & `CompleteProject` exclusion, empty/punctuation query fallback, and strict `maxResults`/`maxPromptChars` budget truncation.
+- [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md#L62) & [TASK.md](file:///home/devadmin/projects/AI_coding_tool_saas_web_service/TASK.md#L682)
+  - Marked `T27` complete (`[x]`) with commit SHA `9e57af7` and test count summary.
+
+### Verification Results
+- `npx vitest run packages/core/tests/core.test.ts` (before implementation): 4 new T27 tests failed as expected (41 passed, 4 failed).
+- `npx vitest run packages/core/tests/core.test.ts` (after implementation): **45/45 passed** (exit `0`).
+- `npm run typecheck`: **passed** across all 6 workspaces (exit `0`).
+- `npm run build`: **passed** across all 6 workspaces (exit `0`).
+- `npm test`: **17 test files, 245/245 tests passed** (exit `0`).
+
+### Commits
+- `9e57af7` — `feat(core): add deterministic tie-breaking, exact ID/alias boost, and prompt budget cap to retriever (T27)`
+- `709a45f` — `docs: mark T27 done`
