@@ -64,10 +64,10 @@ export function sanitizeExportFilename(name: string, ext?: string): string {
   }
 
   if (ext === undefined && base.length > MAX_EXPORT_BASENAME_LENGTH) {
-    const extensionStart = base.indexOf('.', base.length - MAX_EXPORT_EXT_LENGTH - 1);
-    if (extensionStart >= 0) {
-      safeExt = sanitizeExtension(base.slice(extensionStart + 1));
-      base = base.slice(0, extensionStart);
+    const suffix = base.slice(-MAX_EXPORT_EXT_LENGTH - 1).match(/\.([a-z0-9]+(?:\.[a-z0-9]+)*)$/);
+    if (suffix) {
+      safeExt = suffix[1];
+      base = base.slice(0, -suffix[0].length);
     }
   }
 

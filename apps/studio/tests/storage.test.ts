@@ -1098,6 +1098,8 @@ describe('apps/studio IndexedDB storage adapter, versioned migration, quota reco
     expect(sanitizeExportFilename('a'.repeat(200), 'zip').length).toBeLessThanOrEqual(128);
     const longZipName = sanitizeExportFilename('a'.repeat(200), 'zip');
     expect(sanitizeExportFilename(longZipName)).toBe(longZipName);
+    const dottedName = sanitizeExportFilename('x'.repeat(85) + '.report-old', 'project.json');
+    expect(sanitizeExportFilename(dottedName)).toBe(dottedName);
 
     // 7. downloadBytes and downloadTextFile enforce sanitized a.download filenames
     const createdLinks: Array<{ download: string; href: string; clicked: boolean }> = [];
