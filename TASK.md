@@ -47,7 +47,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T12` | RAG BM25 retrieval, Vietnamese diacritic folding & citation verifier | `packages/generator` | P1 | — | `C` | commit b1346c9, 12 supportChat / 101 total |
 | [x] | `T13` | Order lifecycle state machine & atomic stock/quota reconciliation | `packages/generator` | P0 | `T09` | `C2` | commit f75248e, 9 sales+vnpay / 104 total |
 | [x] | `T14` | OpenAPI 3.1 contract emission & live route conformance tests | `packages/generator` | P2 | `T10`, `T13` | `C3` | commit 09769bf, 5 openApi / 109 total |
-| [ ] | `T15` | Eliminate 1.46 MB Studio bundle bloat (replace `lucide-react` wildcard) | `packages/templates`, `apps/studio` | P1 | — | `D` |
+| [x] | `T15` | Eliminate 1.46 MB Studio bundle bloat (replace `lucide-react` wildcard) | `packages/templates`, `apps/studio` | P1 | — | `D` | commit 619f86e, 5 templates / 110 total |
 | [ ] | `T16` | Automated Playwright accessibility & keyboard navigation suite | `apps/studio`, `tests/e2e` | P1 | — | `D` |
 | [ ] | `T17` | 100-template render smoke test & Studio-vs-Generator parity audit | `packages/templates`, `packages/generator` | P1 | `T15` | `D2` |
 | [ ] | `T18` | IndexedDB versioned migration, quota recovery & export secret guard | `apps/studio` | P2 | `T05` | `D2` |
@@ -380,7 +380,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ## Track D: Studio UI, Performance & Template Library
 
-### [ ] T15 — Eliminate 1.46 MB Studio bundle bloat (replace `lucide-react` wildcard)
+### [x] T15 — Eliminate 1.46 MB Studio bundle bloat (replace `lucide-react` wildcard) — `619f86e`, 5 templates / 110 total tests pass
 - **Workspace**: `packages/templates`, `apps/studio`
 - **Priority**: P1 | **Depends On**: None | **Parallel Group**: `D`
 - **Target Files**:
