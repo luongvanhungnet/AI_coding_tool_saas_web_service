@@ -77,7 +77,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T42` | Build-agent `realpath` symlink jail & workspace disk-quota cleanup | `apps/build-agent` | P1 | `T19` | `K` |
 | [x] | `T43` | Build-agent local HTTP host SPA fallback, MIME types & clean shutdown | `apps/build-agent` | P1 | `T19` | `K` |
 | [x] | `T44` | Build-agent job cancellation, log ring-buffer & stale-job recovery | `apps/build-agent` | P1 | `T19`, `T42` | `K2` |
-| [ ] | `T45` | Build-agent `/api/env` Android/JDK remediation contract & docs sync | `apps/build-agent`, root | P2 | `T41`, `T43` | `K2` |
+| [x] | `T45` | Build-agent `/api/env` Android/JDK remediation contract & docs sync | `apps/build-agent`, root | P2 | `T41`, `T43` | `K2` |
 | [ ] | `T46` | Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean` | `scripts/` | P1 | `T20` | `L` |
 | [ ] | `T47` | Legacy 2D Game Studio (`server.js`) automated health & starter tests | root, `tests/` | P1 | — | `L` |
 | [ ] | `T48` | Examples DSL regression suite (`compile-dsl --check` + `openapi.json`) | `packages/generator`, `examples/` | P1 | — | `L` |
@@ -1042,7 +1042,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T45 — Build-agent `/api/env` Android/JDK remediation contract & docs sync
+### [x] T45 — Build-agent `/api/env` Android/JDK remediation contract & docs sync — commit 018d034, 12 agent / 310 unit pass
 - **Workspace**: `apps/build-agent`, root
 - **Priority**: P2 | **Depends On**: `T41`, `T43` | **Parallel Group**: `K2`
 - **Target Files**:
