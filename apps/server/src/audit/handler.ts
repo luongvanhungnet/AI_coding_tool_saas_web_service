@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   MAX_AUDIT_ATTEMPTS,
   type AuditVerification,
@@ -59,6 +60,15 @@ export function buildFeedback(
   return build(0).slice(0, budget);
 }
 
+function fingerprint(project: Project): string {
+  const { updatedAt: _updatedAt, ...structure } = project;
+  const canonical = JSON.stringify(structure, (_key, value: unknown) => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left < right ? -1 : Number(left > right)));
+  });
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
 export class ProjectAuditHandler implements ProjectAuditSpec {
   constructor(
     private readonly verify: AuditVerifier,
@@ -85,9 +95,12 @@ export class ProjectAuditHandler implements ProjectAuditSpec {
         return { status: 'unavailable', inventory, baseline, attempts, error: baseline.error || 'Verification unavailable.' };
       }
 
+      let current = project;
+      let currentFingerprint = fingerprint(current);
+      const seen = new Set([currentFingerprint]);
       for (let number = 1; number <= MAX_AUDIT_ATTEMPTS; number += 1) {
         const feedback = buildFeedback(baseline, attempts, this.feedbackBudget);
-        const proposal = await this.plan(project, input, feedback);
+        const proposal = await this.plan(current, input, feedback);
         if (!proposal.ok) {
           attempts.push({
             number,
@@ -111,16 +124,24 @@ export class ProjectAuditHandler implements ProjectAuditSpec {
         };
         attempt.diff = summarizeProjectDiff(project, plan.resultingProject);
         attempts.push(attempt);
-        const changed = plan.commands.length > 0;
-        if (!changed && baseline.status === 'failed') {
-          attempt.error = 'DeepSeek did not propose a repair for the failed checks.';
-          continue;
+        const nextFingerprint = fingerprint(plan.resultingProject);
+        const changed = nextFingerprint !== currentFingerprint;
+        if (seen.has(nextFingerprint) && (changed || baseline.status === 'failed' || current !== project)) {
+          const stopReason = changed ? 'oscillation_detected' : 'no_progress';
+          const error = changed ? 'Repair returned to a previously failed project state.' : 'Repair did not change the project.';
+          attempt.error = error;
+          return { status: 'failed', inventory, baseline, attempts, error, stopReason };
         }
         attempt.verification = changed ? await this.verify(plan.resultingProject, input) : baseline;
         if (attempt.verification.status === 'unavailable') {
           return { status: 'unavailable', inventory, baseline, attempts, error: attempt.verification.error || 'Verification unavailable.' };
         }
-        if (attempt.verification.status === 'failed') continue;
+        if (attempt.verification.status === 'failed') {
+          current = plan.resultingProject;
+          currentFingerprint = nextFingerprint;
+          seen.add(nextFingerprint);
+          continue;
+        }
         if (plan.unsupported.length > 0) {
           return { status: 'needs_work', inventory, baseline, attempts, error: 'Some requested requirements need additional work.' };
         }

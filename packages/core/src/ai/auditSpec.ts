@@ -78,6 +78,7 @@ export const ProjectAuditResultSchema = z.discriminatedUnion('status', [
   }),
   AuditReportSchema.extend({
     status: z.enum(['failed', 'needs_work', 'unavailable']),
+    stopReason: z.enum(['no_progress', 'oscillation_detected']).optional(),
     error: z.string(),
   }),
 ]);

@@ -8,13 +8,15 @@ import { ProjectAuditHandler, buildFeedback } from '../src/audit/handler.js';
 it('stops after three failed repairs, reports each failure, and keeps the original project', async () => {
   const project = createEmptyProject({ name: 'Audit project' });
   const check = vi.fn().mockResolvedValue({ status: 'failed', checks: [], error: 'Storefront did not render' });
-  const plan = vi.fn(async (candidate, _input, _previous) => ({
-    ok: true as const,
-    plan: validateAiResponse(JSON.stringify({
+  let numberOfRepairs = 0;
+  const plan = vi.fn(async (candidate, _input, _previous) => {
+    const repair = validateAiResponse(JSON.stringify({
       summary: 'Proposed repair',
       commands: [{ operation: 'SET_THEME', mode: 'dark' }],
-    }), candidate, defaultRegistry),
-  }));
+    }), candidate, defaultRegistry);
+    repair.resultingProject = { ...repair.resultingProject, name: 'Repair ' + ++numberOfRepairs };
+    return { ok: true as const, plan: repair };
+  });
 
   const report = await new ProjectAuditHandler(check, plan).execute({
     project,
@@ -29,7 +31,7 @@ it('stops after three failed repairs, reports each failure, and keeps the origin
   );
   expect(check).toHaveBeenCalledTimes(4);
   expect(plan).toHaveBeenCalledTimes(3);
-  expect(plan.mock.calls[1][0]).toBe(project);
+  expect(plan.mock.calls[1][0]).toMatchObject({ name: 'Repair 1' });
   expect(plan.mock.calls[1][2]).toContain('Storefront did not render');
   expect(report).not.toHaveProperty('candidate');
   expect(project.theme.mode).toBe('light');
@@ -54,7 +56,9 @@ it('returns a tested DeepSeek candidate from the audit API after feeding it the 
       prompts.push(JSON.parse(String(init?.body)).messages[1].content);
       return Response.json({ choices: [{ message: { content: JSON.stringify({
         summary: 'Audited theme and heading',
-        commands: [{ operation: 'SET_THEME', mode: prompts.length === 1 ? 'light' : 'dark' }],
+        commands: prompts.length === 1
+          ? [{ operation: 'SET_THEME', mode: 'dark' }, { operation: 'SET_THEME', mode: 'light' }, { operation: 'ADD_PAGE', name: 'Repair page', route: '/repair' }]
+          : [{ operation: 'SET_THEME', mode: 'dark' }],
       }) } }] });
     },
   });
@@ -135,4 +139,27 @@ it('cleans up temp directories when the verifier throws', async () => {
   const result = await verifyProject(broken, { project: broken, goal: 'g', scenario: 'web' });
   expect(['failed', 'unavailable']).toContain(result.status);
   expect(count()).toBe(before);
+});
+
+it.each([
+  { modes: ['light'], reason: 'no_progress', verificationCount: 1 },
+  { modes: ['dark', 'light'], reason: 'oscillation_detected', verificationCount: 2 },
+])('stops before verifying a repeated project ($reason)', async ({ modes, reason, verificationCount }) => {
+  const project = createEmptyProject({ name: 'Audit project' });
+  const verify = vi.fn().mockResolvedValue({ status: 'failed', checks: [], error: 'Still broken' });
+  let index = 0;
+  const plan = vi.fn(async candidate => {
+    const repair = validateAiResponse(JSON.stringify({
+      summary: 'Try changing the theme',
+      commands: [{ operation: 'SET_THEME', mode: modes[index++] }],
+    }), candidate, defaultRegistry);
+    repair.resultingProject = { ...repair.resultingProject, updatedAt: '2026-01-01T00:00:00.000Z' };
+    return { ok: true as const, plan: repair };
+  });
+
+  const report = await new ProjectAuditHandler(verify, plan).execute({ project, goal: 'Fix', scenario: 'web' });
+  expect(ProjectAuditResultSchema.parse(report)).toMatchObject({ status: 'failed', stopReason: reason });
+  expect(report.attempts).toHaveLength(modes.length);
+  expect(plan).toHaveBeenCalledTimes(modes.length);
+  expect(verify).toHaveBeenCalledTimes(verificationCount);
 });
