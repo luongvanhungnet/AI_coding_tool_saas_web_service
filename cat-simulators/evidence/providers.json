@@ -1,0 +1,44 @@
+{
+  "mistral": {
+    "model": "open-mistral-nemo",
+    "http": 402,
+    "seconds": 0.7,
+    "error": "You need a subscription to access this API."
+  },
+  "byteplus": {
+    "model": "deepseek-v4-flash-ga-260731",
+    "http": 404,
+    "seconds": 1,
+    "error": "Your account [account ID] has not activated the model deepseek-v4-flash-ga-260731. Please activate the model service in the Ark Console."
+  },
+  "openrouter": {
+    "model": "openai/gpt-4.1-mini",
+    "http": 200,
+    "seconds": 18.9,
+    "finish": "stop"
+  },
+  "meta": {
+    "model": "muse-spark-1.3",
+    "http": 402,
+    "seconds": 1.9,
+    "error": "Billing verification failed. Resolve the team billing issue in the Meta dashboard."
+  },
+  "groq": {
+    "model": "openai/gpt-oss-120b",
+    "http": 200,
+    "seconds": 4.1,
+    "finish": "stop"
+  },
+  "gemini": {
+    "model": "gemini-3.5-flash-lite",
+    "http": 200,
+    "seconds": 4.3,
+    "finish": "STOP"
+  },
+  "deepseek": {
+    "model": "deepseek-flash",
+    "http": 200,
+    "seconds": 9.3,
+    "finish": "stop"
+  }
+}
