@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { BookOpen, CheckCircle2, Play, RefreshCw } from 'lucide-react';
-import { formatCommandMarkdown, lintCommandScript, projectToCommandText, type LintDiagnostic } from '@templateforge/core';
+import { formatCommandMarkdown, lintCommandScript, projectToCommandText, type LintDiagnostic, type Project } from '@templateforge/core';
 import { defaultRegistry } from '@templateforge/templates';
 import ecommerceExample from '../../../../examples/ecommerce.dsl.md?raw';
 import { useStudioStore } from '../store/useStudioStore';
 
-export function checkCommandScript(text: string) {
-  const { errors, warnings } = lintCommandScript(text, defaultRegistry);
+export function checkCommandScript(text: string, project?: Project) {
+  const { errors, warnings } = lintCommandScript(text, defaultRegistry, project);
   const format = ({ line, code, message }: LintDiagnostic) => `Line ${line} [${code}] ${message}`;
   return { errors: errors.map(format), warnings: warnings.map(format) };
 }
@@ -26,7 +26,7 @@ export const CommandEditor: React.FC = () => {
   }, [project]);
 
   const handleApply = () => {
-    const result = checkCommandScript(text);
+    const result = checkCommandScript(text, project);
     setWarnings(result.warnings);
     setErrors(result.errors.length ? result.errors : applyCommandScript(text).errors);
   };
@@ -55,6 +55,7 @@ export const CommandEditor: React.FC = () => {
                 try {
                   setText(await file.text());
                   setErrors([]);
+                  setWarnings([]);
                 } catch {
                   setErrors(['Could not read the script file.']);
                 }
@@ -63,7 +64,7 @@ export const CommandEditor: React.FC = () => {
           </label>
           <button
             type="button"
-            onClick={() => { setText(ecommerceExample); setErrors([]); }}
+            onClick={() => { setText(ecommerceExample); setErrors([]); setWarnings([]); }}
             className="px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300 hover:bg-slate-800"
           >
             Load ecommerce example
@@ -80,6 +81,7 @@ export const CommandEditor: React.FC = () => {
             onClick={() => {
               setText(formatCommandMarkdown(projectToCommandText(project)));
               setErrors([]);
+              setWarnings([]);
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300 hover:bg-slate-800"
           >

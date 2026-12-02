@@ -2,7 +2,7 @@ import type { TemplateRegistry } from '../registry/registry.js';
 import { Command } from './schema.js';
 import { parseCommandScript } from './parser.js';
 import { applyCommands } from './interpreter.js';
-import { createEmptyProject } from '../schema/project.js';
+import { createEmptyProject, type Project } from '../schema/project.js';
 
 function collectComponentIds(node: unknown, out: Set<string>): void {
   if (Array.isArray(node)) {
@@ -58,7 +58,7 @@ function locateCommands(script: string, expected: number): number[] {
   return found.length === expected ? found : Array.from({ length: expected }, (_, n) => found[n] ?? 1);
 }
 
-export function lintCommandScript<T>(script: string, registry: TemplateRegistry<T>): LintResult {
+export function lintCommandScript<T>(script: string, registry: TemplateRegistry<T>, baseProject?: Project): LintResult {
   const errors: LintDiagnostic[] = [];
   const warnings: LintDiagnostic[] = [];
 
@@ -81,6 +81,11 @@ export function lintCommandScript<T>(script: string, registry: TemplateRegistry<
     const components = new Set<string>();
     const seedIds = new Map<string, Set<string>>();
     const refs: Array<{ id: string; line: number }> = [];
+    if (baseProject && !parsed.commands.some(command =>
+      command.operation === 'CREATE_APP' || command.operation === 'START_PROJECT',
+    )) {
+      collectComponentIds(baseProject.pages, components);
+    }
 
     parsed.commands.forEach((cmd: Command, i) => {
       const line = lineOf[i];

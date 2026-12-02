@@ -20,11 +20,12 @@ export function parseSeedImport(text: string, format: 'json' | 'csv'): Record<st
       throw new Error('Could not parse JSON.');
     }
   } else {
-    const [header, ...rows] = parseCsvText(text.replace(/^\uFEFF/, ''));
+    const [header, ...rows] = parseCsvText(text.replace(/^\uFEFF/, ''), { strict: true });
     const fields = header?.map(field => field.trim());
     if (!fields?.length || fields.some(field => !field) || new Set(fields).size !== fields.length) {
       throw new Error('CSV must have unique, nonempty column names.');
     }
+    if (rows.length > MAX_IMPORT_ROWS) throw new Error(`CSV is limited to ${MAX_IMPORT_ROWS} records.`);
     data = rows.map((row, index) => {
       if (row.length !== fields.length) throw new Error(`CSV row ${index + 2} must have ${fields.length} columns.`);
       return Object.fromEntries(fields.map((field, column) => [field, row[column]]));

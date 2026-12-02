@@ -568,6 +568,7 @@ it('validates seed imports before mutating the project', async () => {
   expect(() => parseSeedImport('[null]', 'json')).toThrow(/object/);
   expect(() => parseSeedImport('[{"__proto__":{}}]', 'json')).toThrow(/Forbidden prototype key/);
   expect(() => parseSeedImport('id,title\none', 'csv')).toThrow(/columns/);
+  expect(() => parseSeedImport('id,title\none,"unterminated', 'csv')).toThrow(/quote/i);
   expect(() => parseSeedImport(' '.repeat(1024 * 1024 + 1), 'json')).toThrow(/1 MiB/);
 });
 
@@ -576,4 +577,11 @@ it('formats command lint feedback with the source line and rule code', async () 
   expect(checkCommandScript('UNKNOWN_COMMAND').errors).toEqual([
     expect.stringMatching(/^Line 1 \[DSL_SYNTAX_ERROR\]/),
   ]);
+  const { createEmptyProject } = await import('@templateforge/core');
+  const project = createEmptyProject();
+  project.pages[0].components.existing = {
+    id: 'existing', templateId: 'layout.header',
+  } as typeof project.pages[0]['components'][string];
+  expect(checkCommandScript('UPDATE_PROPERTY "existing" title "Updated"', project).errors).toEqual([]);
+
 });
