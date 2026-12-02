@@ -22,6 +22,12 @@ import {
 } from '@templateforge/core';
 import { createProjectFromCompleteTemplate, defaultRegistry } from '@templateforge/templates';
 import {
+  exportCommandTxt as generatorExportCommandTxt,
+  exportProjectJson as generatorExportProjectJson,
+  generateFullStackZip as generatorGenerateFullStackZip,
+  generateSourceZip as generatorGenerateSourceZip,
+} from '@templateforge/generator';
+import {
   deleteStoredProject,
   getLastProjectId,
   listStoredProjects,
@@ -29,7 +35,13 @@ import {
   loadStoredProject,
   saveStoredProject,
   saveStoredSnapshot,
+  type StorageRecoveryIssue,
+  type StorageWriteResult,
 } from '../storage/indexedDb';
+
+export function sanitizeProjectForExport(project: Project): Project {
+  return stripSecrets(project);
+}
 
 export type EditorMode = 'design' | 'preview' | 'store-admin' | 'commands' | 'data' | 'publish';
 export type ViewportSize = 'desktop' | 'tablet' | 'mobile';
@@ -63,19 +75,26 @@ interface StudioState {
   dirty: boolean;
   lastSavedAt: string | null;
   notice: StudioNotice | null;
+  storageError: StorageRecoveryIssue | null;
+  storageIssues: StorageRecoveryIssue[];
 
   init: () => Promise<void>;
   notify: (text: string, type?: 'info' | 'success' | 'error') => void;
   clearNotice: () => void;
+  clearStorageError: () => void;
 
   createProject: (templateId: string | 'blank', name?: string) => Promise<void>;
   openProject: (id: string) => Promise<void>;
   renameProject: (name: string) => void;
   duplicateCurrentProject: () => Promise<void>;
   deleteCurrentProject: () => Promise<void>;
-  saveNow: (snapshotLabel?: string) => Promise<void>;
+  saveNow: (snapshotLabel?: string) => Promise<StorageWriteResult>;
   restoreSnapshot: (snapshotId: string) => Promise<void>;
   importProjectJson: (rawJson: string) => Promise<{ ok: boolean; error?: string }>;
+  exportProjectJson: () => string;
+  exportCommandTxt: () => string;
+  exportSourceZip: () => Promise<Uint8Array>;
+  exportFullStackZip: () => Promise<Uint8Array>;
 
   undo: () => void;
   redo: () => void;
@@ -122,6 +141,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   dirty: false,
   lastSavedAt: null,
   notice: null,
+  storageError: null,
+  storageIssues: [],
 
   notify: (text, type = 'info') => {
     const id = `n_${Date.now()}`;
@@ -134,34 +155,93 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   clearNotice: () => set({ notice: null }),
+  clearStorageError: () => set({ storageError: null }),
 
   init: async () => {
     if (get().initialized) return;
     try {
-      let stored = await listStoredProjects();
+      const listRes = await listStoredProjects();
+      const issues: StorageRecoveryIssue[] = [...listRes.issues];
+      let stored = listRes.data;
+      let primaryError: StorageRecoveryIssue | null = listRes.error ?? issues[0] ?? null;
+
+      if (!listRes.ok) {
+        const fallback = createProjectFromCompleteTemplate('project.expense_manager');
+        set({
+          initialized: true,
+          projects: [fallback],
+          history: createHistoryState(fallback),
+          snapshots: [],
+          selectedPageId: fallback.pages[0]?.id || 'page_1',
+          selectedComponentId: null,
+          dirty: false,
+          lastSavedAt: null,
+          storageError: primaryError,
+          storageIssues: issues,
+        });
+        if (primaryError) {
+          get().notify(`${primaryError.message} ${primaryError.remediation}`, 'error');
+        }
+        return;
+      }
+
       if (stored.length === 0) {
         const starter = createProjectFromCompleteTemplate('project.expense_manager');
-        await saveStoredProject(starter);
-        const snap = createSnapshot(starter, 'Initial starter project');
-        await saveStoredSnapshot(snap);
+        const saveRes = await saveStoredProject(starter);
+        if (saveRes.ok) {
+          const snap = createSnapshot(starter, 'Initial starter project');
+          const snapSaveRes = await saveStoredSnapshot(snap);
+          if (!snapSaveRes.ok && snapSaveRes.error) {
+            issues.push(snapSaveRes.error);
+            primaryError = primaryError ?? snapSaveRes.error;
+          }
+        } else if (saveRes.error) {
+          issues.push(saveRes.error);
+          primaryError = saveRes.error;
+        }
         stored = [starter];
       }
 
       const lastId = getLastProjectId();
       const active = (lastId ? stored.find((p) => p.id === lastId) : undefined) ?? stored[0];
-      const snaps = await listStoredSnapshots(active.id);
+      const snapsRes = await listStoredSnapshots(active.id);
+      if (snapsRes.issues.length > 0) {
+        issues.push(...snapsRes.issues);
+        primaryError = primaryError ?? snapsRes.issues[0];
+      }
+
       set({
         initialized: true,
         projects: stored,
         history: createHistoryState(active),
-        snapshots: snaps,
+        snapshots: snapsRes.data,
         selectedPageId: active.pages[0]?.id || 'page_1',
         selectedComponentId: null,
         dirty: false,
         lastSavedAt: active.updatedAt,
+        storageError: primaryError,
+        storageIssues: issues,
       });
-    } catch {
-      set({ initialized: true });
+
+      if (primaryError) {
+        get().notify(
+          issues.length > 1
+            ? `Recovered Studio startup (${issues.length} storage issues skipped). ${primaryError.remediation}`
+            : `${primaryError.message} ${primaryError.remediation}`,
+          'error',
+        );
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unexpected storage error during Studio startup.';
+      const issue: StorageRecoveryIssue = {
+        code: 'STORAGE_OPERATION_FAILED',
+        store: 'database',
+        message,
+        recoverable: true,
+        remediation: 'Studio started with an in-memory project. Export as JSON or ZIP to back up your work.',
+      };
+      set({ initialized: true, storageError: issue, storageIssues: [issue] });
+      get().notify(`${issue.message} ${issue.remediation}`, 'error');
     }
   },
 
@@ -172,36 +252,67 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         ? createEmptyProject({ name: cleanName || 'New Business App' })
         : createProjectFromCompleteTemplate(templateId, cleanName);
 
-    await saveStoredProject(project);
+    const saveRes = await saveStoredProject(project);
     const snap = createSnapshot(project, 'Project created');
-    await saveStoredSnapshot(snap);
-    const projects = await listStoredProjects();
+    let snapshots: ProjectSnapshot[] = [];
+    if (saveRes.ok) {
+      const snapRes = await saveStoredSnapshot(snap);
+      if (snapRes.ok) snapshots = [snap];
+    }
+    const listRes = await listStoredProjects();
+    const projects = listRes.data.length > 0 ? listRes.data : [project, ...get().projects];
 
     set({
       projects,
       history: createHistoryState(project),
-      snapshots: [snap],
+      snapshots,
       selectedPageId: project.pages[0]?.id || 'page_1',
       selectedComponentId: null,
-      dirty: false,
-      lastSavedAt: project.updatedAt,
+      dirty: !saveRes.ok,
+      lastSavedAt: saveRes.ok ? project.updatedAt : null,
+      storageError: saveRes.ok ? null : (saveRes.error ?? null),
     });
+
+    if (!saveRes.ok && saveRes.error) {
+      get().notify(`${saveRes.error.message} ${saveRes.error.remediation}`, 'error');
+      return;
+    }
     get().notify(`Created project "${project.name}"`, 'success');
   },
 
   openProject: async (id) => {
-    const loaded = await loadStoredProject(id);
+    const loadedRes = await loadStoredProject(id);
+    if (!loadedRes.ok) {
+      const err = loadedRes.error ?? null;
+      set({
+        storageError: err,
+        storageIssues: loadedRes.issues,
+      });
+      get().notify(
+        err ? `${err.message} ${err.remediation}` : 'Could not open project due to a storage error.',
+        'error',
+      );
+      return;
+    }
+    const loaded = loadedRes.data;
     if (!loaded) return;
-    const snaps = await listStoredSnapshots(loaded.id);
+    const snapsRes = await listStoredSnapshots(loaded.id);
     set({
       history: createHistoryState(loaded),
-      snapshots: snaps,
+      snapshots: snapsRes.data,
       selectedPageId: loaded.pages[0]?.id || 'page_1',
       selectedComponentId: null,
       dirty: false,
       lastSavedAt: loaded.updatedAt,
+      storageError: snapsRes.error ?? null,
+      storageIssues: snapsRes.issues,
     });
-    get().notify(`Opened "${loaded.name}"`, 'info');
+    get().notify(
+      loadedRes.warnings.length > 0
+        ? `Opened "${loaded.name}" (${loadedRes.warnings[0]})`
+        : `Opened "${loaded.name}"`,
+      'info',
+    );
   },
 
   renameProject: (name) => {
@@ -215,25 +326,35 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   duplicateCurrentProject: async () => {
-    const current = deepClone(get().history.present);
+    const current = stripSecrets(deepClone(get().history.present));
     const now = new Date().toISOString();
     current.id = `${current.id}-copy-${Math.random().toString(36).slice(2, 6)}`;
     current.name = `${current.name} (Copy)`;
     current.createdAt = now;
     current.updatedAt = now;
-    await saveStoredProject(current);
+    const saveRes = await saveStoredProject(current);
     const snap = createSnapshot(current, 'Duplicated project');
-    await saveStoredSnapshot(snap);
-    const projects = await listStoredProjects();
+    let snapshots: ProjectSnapshot[] = [];
+    if (saveRes.ok) {
+      const snapRes = await saveStoredSnapshot(snap);
+      if (snapRes.ok) snapshots = [snap];
+    }
+    const listRes = await listStoredProjects();
+    const projects = listRes.data.length > 0 ? listRes.data : [current, ...get().projects];
     set({
       projects,
       history: createHistoryState(current),
-      snapshots: [snap],
+      snapshots,
       selectedPageId: current.pages[0]?.id || 'page_1',
       selectedComponentId: null,
-      dirty: false,
-      lastSavedAt: now,
+      dirty: !saveRes.ok,
+      lastSavedAt: saveRes.ok ? now : null,
+      storageError: saveRes.ok ? null : (saveRes.error ?? null),
     });
+    if (!saveRes.ok && saveRes.error) {
+      get().notify(`${saveRes.error.message} ${saveRes.error.remediation}`, 'error');
+      return;
+    }
     get().notify(`Duplicated as "${current.name}"`, 'success');
   },
 
@@ -244,20 +365,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
     let next: Project;
     if (remaining.length > 0) {
-      next = remaining[0];
+      next = migrateProject(remaining[0]).project;
     } else {
       next = createProjectFromCompleteTemplate('project.expense_manager');
       await saveStoredProject(next);
     }
-    const projects = await listStoredProjects();
-    const snaps = await listStoredSnapshots(next.id);
+    const listRes = await listStoredProjects();
+    const snapsRes = await listStoredSnapshots(next.id);
     set({
-      projects,
+      projects: listRes.data.length > 0 ? listRes.data : [next],
       history: createHistoryState(next),
-      snapshots: snaps,
+      snapshots: snapsRes.data,
       selectedPageId: next.pages[0]?.id || 'page_1',
       selectedComponentId: null,
       dirty: false,
+      storageError: listRes.error ?? snapsRes.error ?? null,
     });
     get().notify(`Deleted "${current.name}"`, 'info');
   },
@@ -265,29 +387,72 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   saveNow: async (snapshotLabel) => {
     const current = stripSecrets(get().history.present);
     current.updatedAt = new Date().toISOString();
-    await saveStoredProject(current);
+    const saveRes = await saveStoredProject(current);
+    if (!saveRes.ok) {
+      set({
+        dirty: true,
+        storageError: saveRes.error ?? null,
+      });
+      if (saveRes.error) {
+        get().notify(`${saveRes.error.message} ${saveRes.error.remediation}`, 'error');
+      }
+      return saveRes;
+    }
+
     let snapshots = get().snapshots;
+    let snapError: StorageRecoveryIssue | null = null;
     if (snapshotLabel) {
       const snap = createSnapshot(current, snapshotLabel);
-      await saveStoredSnapshot(snap);
-      snapshots = await listStoredSnapshots(current.id);
+      const snapSaveRes = await saveStoredSnapshot(snap);
+      if (snapSaveRes.ok) {
+        const snapsRes = await listStoredSnapshots(current.id);
+        snapshots = snapsRes.data;
+      } else {
+        snapError = snapSaveRes.error ?? null;
+      }
     }
-    const projects = await listStoredProjects();
+
+    const listRes = await listStoredProjects();
     set({
-      projects,
+      projects: listRes.data.length > 0 ? listRes.data : get().projects,
       snapshots,
       dirty: false,
       lastSavedAt: current.updatedAt,
+      storageError: snapError,
     });
-    if (snapshotLabel) {
+
+    if (snapError) {
+      get().notify(`${snapError.message} ${snapError.remediation}`, 'error');
+    } else if (saveRes.recoveredFromQuota) {
+      get().notify(
+        `Recovered browser storage by pruning ${saveRes.prunedSnapshots ?? 0} old snapshot(s) and saved "${current.name}".`,
+        'info',
+      );
+    } else if (snapshotLabel) {
       get().notify(`Saved snapshot "${snapshotLabel}"`, 'success');
     }
+    return saveRes;
   },
 
   restoreSnapshot: async (snapshotId) => {
     const snap = get().snapshots.find((s) => s.id === snapshotId);
     if (!snap) return;
-    const restored = deepClone(snap.project);
+    let restored: Project;
+    try {
+      restored = migrateProject(deepClone(snap.project)).project;
+    } catch (err) {
+      const issue: StorageRecoveryIssue = {
+        code: 'CORRUPTED_RECORD',
+        store: 'snapshots',
+        recordId: snap.id,
+        message: err instanceof Error ? err.message : 'Snapshot payload is corrupted.',
+        recoverable: true,
+        remediation: 'Choose another snapshot or import a valid JSON backup.',
+      };
+      set({ storageError: issue });
+      get().notify(`${issue.message} ${issue.remediation}`, 'error');
+      return;
+    }
     restored.updatedAt = new Date().toISOString();
     set((state) => ({
       history: pushHistory(state.history, restored),
@@ -295,9 +460,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       selectedComponentId: null,
       dirty: true,
     }));
-    await saveStoredProject(restored);
-    const projects = await listStoredProjects();
-    set({ projects, dirty: false, lastSavedAt: restored.updatedAt });
+    const saveRes = await saveStoredProject(restored);
+    const listRes = await listStoredProjects();
+    set({
+      projects: listRes.data.length > 0 ? listRes.data : get().projects,
+      dirty: !saveRes.ok,
+      lastSavedAt: saveRes.ok ? restored.updatedAt : get().lastSavedAt,
+      storageError: saveRes.ok ? null : (saveRes.error ?? null),
+    });
+    if (!saveRes.ok && saveRes.error) {
+      get().notify(`${saveRes.error.message} ${saveRes.error.remediation}`, 'error');
+      return;
+    }
     get().notify(`Restored snapshot "${snap.label}"`, 'success');
   },
 
@@ -305,19 +479,28 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     try {
       const parsed = JSON.parse(rawJson);
       const { project, warnings } = migrateProject(parsed);
-      await saveStoredProject(project);
+      const saveRes = await saveStoredProject(project);
+      if (!saveRes.ok) {
+        const msg = saveRes.error
+          ? `${saveRes.error.message} ${saveRes.error.remediation}`
+          : 'Could not persist imported project.';
+        set({ storageError: saveRes.error ?? null });
+        get().notify(msg, 'error');
+        return { ok: false, error: msg };
+      }
       const snap = createSnapshot(project, 'Imported JSON');
       await saveStoredSnapshot(snap);
-      const projects = await listStoredProjects();
-      const snaps = await listStoredSnapshots(project.id);
+      const listRes = await listStoredProjects();
+      const snapsRes = await listStoredSnapshots(project.id);
       set({
-        projects,
+        projects: listRes.data.length > 0 ? listRes.data : [project],
         history: createHistoryState(project),
-        snapshots: snaps,
+        snapshots: snapsRes.data,
         selectedPageId: project.pages[0]?.id || 'page_1',
         selectedComponentId: null,
         dirty: false,
         lastSavedAt: project.updatedAt,
+        storageError: null,
       });
       get().notify(
         warnings.length ? `Imported "${project.name}" (${warnings[0]})` : `Imported "${project.name}"`,
@@ -330,6 +513,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return { ok: false, error: msg };
     }
   },
+
+  exportProjectJson: () => generatorExportProjectJson(sanitizeProjectForExport(get().history.present)),
+  exportCommandTxt: () => generatorExportCommandTxt(sanitizeProjectForExport(get().history.present)),
+  exportSourceZip: () => generatorGenerateSourceZip(sanitizeProjectForExport(get().history.present)),
+  exportFullStackZip: () => generatorGenerateFullStackZip(sanitizeProjectForExport(get().history.present)),
 
   undo: () => {
     set((state) => {
@@ -410,7 +598,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const response = await fetch('/api/ai/audit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...input, project: base }),
+        body: JSON.stringify({ ...input, project: stripSecrets(base) }),
       });
       const body = await response.json().catch(() => null);
       if (!response.ok) {
@@ -444,10 +632,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       selectedComponentId: selectedComponentId && selectedPage?.components[selectedComponentId] ? selectedComponentId : null,
       dirty: true,
     });
-    try {
-      await get().saveNow();
+    const saveRes = await get().saveNow();
+    if (saveRes.ok) {
       get().notify('Applied and saved the tested project changes.', 'success');
-    } catch {
+    } else {
       get().notify('Local save failed after applying the tested changes. Use Save to try again.', 'error');
     }
   },

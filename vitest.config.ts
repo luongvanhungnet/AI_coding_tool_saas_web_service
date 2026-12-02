@@ -14,6 +14,7 @@ export default defineConfig({
       'packages/*/tests/**/*.test.ts',
       'packages/*/tests/**/*.test.tsx',
       'apps/*/tests/**/*.test.ts',
+      'apps/*/tests/**/*.test.tsx',
     ],
     environment: 'node',
     testTimeout: 120000,
