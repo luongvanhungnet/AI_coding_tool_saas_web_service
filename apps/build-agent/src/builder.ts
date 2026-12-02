@@ -1,12 +1,77 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import { detectEnvironment, type EnvironmentReport } from './envCheck.js';
 import { writeSandboxedFiles } from './workspace.js';
 
-const execFileAsync = promisify(execFile);
+function execBuild(command: string, args: string[], options: {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  maxBuffer: number;
+  signal?: AbortSignal;
+}): Promise<{ stdout: string; stderr: string }> {
+  const { cwd, env, signal, maxBuffer } = options;
+  signal?.throwIfAborted();
+  const grouped = process.platform !== 'win32';
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, env, detached: grouped, stdio: ['ignore', 'pipe', 'pipe'] });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let bytes = 0;
+    let failure: Error | undefined;
+    let escalation: NodeJS.Timeout | undefined;
+    const kill = (killSignal: NodeJS.Signals) => {
+      if (child.pid === undefined) return;
+      try {
+        if (grouped) process.kill(-child.pid, killSignal);
+        else child.kill(killSignal);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failure ??= error as Error;
+      }
+    };
+    const stop = () => {
+      if (escalation) return;
+      kill('SIGTERM');
+      escalation = setTimeout(() => kill('SIGKILL'), 1500);
+      escalation.unref();
+    };
+    const abort = () => {
+      if (!grouped && child.pid !== undefined) {
+        const taskkill = spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' });
+        taskkill.once('error', stop);
+        taskkill.once('exit', code => { if (code !== 0) stop(); });
+      } else {
+        stop();
+      }
+    };
+    const capture = (chunks: Buffer[], chunk: Buffer) => {
+      if (failure) return;
+      bytes += chunk.length;
+      if (bytes <= maxBuffer) chunks.push(chunk);
+      else {
+        failure = new Error('Build command output exceeded its buffer limit.');
+        abort();
+      }
+    };
+    child.stdout.on('data', chunk => capture(stdout, chunk));
+    child.stderr.on('data', chunk => capture(stderr, chunk));
+    child.once('error', error => { failure ??= error; });
+    signal?.addEventListener('abort', abort, { once: true });
+    child.once('close', code => {
+      signal?.removeEventListener('abort', abort);
+      if (escalation) {
+        clearTimeout(escalation);
+        if (grouped) kill('SIGKILL');
+      }
+      const output = { stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') };
+      if (signal?.aborted) reject(signal.reason);
+      else if (failure || code !== 0) reject(Object.assign(failure ?? new Error(`Build command exited with code ${code}.`), output));
+      else resolve(output);
+    });
+  });
+}
 
 export type BuildAgentErrorCode =
   | 'ERR_AUTH_RATE_LIMITED'
@@ -16,6 +81,8 @@ export type BuildAgentErrorCode =
   | 'ERR_JDK_UNSUPPORTED'
   | 'ERR_ANDROID_SDK_MISSING'
   | 'ERR_BUILD_QUEUE_FULL'
+  | 'ERR_BUILD_CANCELLED'
+  | 'ERR_BUILD_NOT_FOUND'
   | 'ERR_BUILD_FAILED';
 
 export const DEFAULT_BUILD_CONCURRENCY = 1;
@@ -35,6 +102,10 @@ export function defaultInstructionForCode(code: BuildAgentErrorCode): string {
       return 'Install Eclipse Temurin JDK 17 or JDK 21 and point JAVA_HOME to it for Android builds.';
     case 'ERR_ANDROID_SDK_MISSING':
       return 'Install Android Studio or Android SDK Command-line Tools (with at least one Platform and Build-Tools) and set ANDROID_HOME.';
+    case 'ERR_BUILD_CANCELLED':
+      return 'Submit a new build if an artifact is still needed.';
+    case 'ERR_BUILD_NOT_FOUND':
+      return 'Use a build ID returned by the build queue.';
     case 'ERR_BUILD_QUEUE_FULL':
       return 'Wait for currently running or queued builds to finish and retry your request.';
     case 'ERR_BUILD_FAILED':
@@ -73,7 +144,15 @@ export function isPathTraversalError(err: unknown): boolean {
   return /path traversal|unsafe projectId|unsafe relative file path/i.test(msg);
 }
 
+type BuildJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+interface BuildJob {
+  id: string;
+  status: BuildJobStatus;
+  controller: AbortController;
+}
+
 interface QueuedTask<T> {
+  job: BuildJob;
   run: () => Promise<T>;
   resolve: (value: T | PromiseLike<T>) => void;
   reject: (reason?: unknown) => void;
@@ -82,6 +161,7 @@ interface QueuedTask<T> {
 export interface BuildQueueOptions {
   concurrency?: number;
   maxQueueDepth?: number;
+  timeoutMs?: number;
 }
 
 export interface BuildQueueStats {
@@ -94,10 +174,13 @@ export interface BuildQueueStats {
 export class BuildQueue {
   private readonly concurrency: number;
   private readonly maxQueueDepth: number;
+  private readonly timeoutMs: number;
+  private readonly jobs = new Map<string, BuildJob>();
   private activeCount = 0;
   private readonly pending: Array<QueuedTask<any>> = [];
 
   constructor(options: BuildQueueOptions = {}) {
+    this.timeoutMs = Math.max(1, options.timeoutMs ?? 15 * 60_000);
     this.concurrency = Math.max(1, Math.floor(options.concurrency ?? DEFAULT_BUILD_CONCURRENCY));
     this.maxQueueDepth = Math.max(0, Math.floor(options.maxQueueDepth ?? DEFAULT_MAX_BUILD_QUEUE_DEPTH));
   }
@@ -111,12 +194,33 @@ export class BuildQueue {
     };
   }
 
-  enqueue<T>(task: () => Promise<T>): Promise<T> {
-    if (this.activeCount < this.concurrency) {
-      return this.startTask(task);
-    }
+  listJobs(): { id: string; status: BuildJobStatus }[] {
+    return [...this.jobs.values()].map(({ id, status }) => ({ id, status }));
+  }
 
-    if (this.pending.length >= this.maxQueueDepth) {
+  cancel(id: string, message = 'Build cancelled.'): boolean {
+    const job = this.jobs.get(id);
+    if (!job || !['queued', 'running'].includes(job.status)) return false;
+    job.status = 'cancelled';
+    const error = new BuildAgentError({ code: 'ERR_BUILD_CANCELLED', message, statusCode: 409 });
+    const pendingIndex = this.pending.findIndex(task => task.job === job);
+    job.controller.abort(error);
+    if (pendingIndex >= 0) {
+      const [task] = this.pending.splice(pendingIndex, 1);
+      task.reject(error);
+      this.pruneJobs();
+    }
+    return true;
+  }
+
+  enqueue<T>(task: (signal: AbortSignal) => Promise<T>, id: string = randomUUID()): Promise<T> {
+    if (this.jobs.has(id)) {
+      return Promise.reject(new BuildAgentError({
+        code: 'ERR_BUILD_FAILED', statusCode: 409, message: 'This build ID is already in use.',
+      }));
+    }
+    const canStart = this.activeCount < this.concurrency;
+    if (!canStart && this.pending.length >= this.maxQueueDepth) {
       return Promise.reject(
         new BuildAgentError({
           code: 'ERR_BUILD_QUEUE_FULL',
@@ -127,31 +231,57 @@ export class BuildQueue {
       );
     }
 
+    const job: BuildJob = { id, status: 'queued', controller: new AbortController() };
+    this.jobs.set(id, job);
+    const run = () => task(job.controller.signal);
+    if (canStart) return this.startTask(job, run);
     return new Promise<T>((resolve, reject) => {
-      this.pending.push({ run: task, resolve, reject });
+      this.pending.push({ job, run, resolve, reject });
     });
   }
 
-  private startTask<T>(task: () => Promise<T>): Promise<T> {
+  private async startTask<T>(job: BuildJob, run: () => Promise<T>): Promise<T> {
     this.activeCount += 1;
-    let resultPromise: Promise<T>;
+    job.status = 'running';
+    const timeout = setTimeout(() => this.cancel(job.id, 'Build exceeded its time limit.'), this.timeoutMs);
+    timeout.unref();
     try {
-      resultPromise = Promise.resolve(task());
-    } catch (err) {
-      resultPromise = Promise.reject(err);
-    }
-
-    return resultPromise.finally(() => {
+      const result = await run();
+      job.controller.signal.throwIfAborted();
+      job.status = result && typeof result === 'object' && 'ok' in result && result.ok === false
+        ? 'failed' : 'completed';
+      return result;
+    } catch (error) {
+      job.controller.signal.throwIfAborted();
+      job.status = 'failed';
+      throw error;
+    } finally {
+      clearTimeout(timeout);
       this.activeCount -= 1;
+      this.pruneJobs();
       this.drainNext();
-    });
+    }
+  }
+
+  private pruneJobs(): void {
+    const terminal = [...this.jobs.values()].filter(job => !['queued', 'running'].includes(job.status));
+    for (const job of terminal.slice(0, Math.max(0, terminal.length - 50))) this.jobs.delete(job.id);
   }
 
   private drainNext(): void {
     while (this.activeCount < this.concurrency && this.pending.length > 0) {
       const next = this.pending.shift()!;
-      this.startTask(next.run).then(next.resolve, next.reject);
+      this.startTask(next.job, next.run).then(next.resolve, next.reject);
     }
+  }
+}
+
+const MAX_BUILD_LOG_LINES = 500;
+
+export function appendBuildLogs(logs: string[], ...entries: string[]): void {
+  for (const entry of entries) {
+    for (const line of entry.split(/\r?\n/).slice(-MAX_BUILD_LOG_LINES)) logs.push(line.slice(0, 8192));
+    if (logs.length > MAX_BUILD_LOG_LINES) logs.splice(0, logs.length - MAX_BUILD_LOG_LINES);
   }
 }
 
@@ -176,10 +306,12 @@ async function runNodeScript(
   args: string[],
   cwd: string,
   envPatch?: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<{ stdout: string; stderr: string }> {
-  return execFileAsync(process.execPath, [scriptPath, ...args], {
+  return execBuild(process.execPath, [scriptPath, ...args], {
     cwd,
     env: { ...process.env, ...envPatch },
+    signal,
     maxBuffer: 10 * 1024 * 1024,
   });
 }
@@ -188,55 +320,61 @@ async function runNpm(
   args: string[],
   cwd: string,
   envPatch?: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<{ stdout: string; stderr: string }> {
   const npmCli = findSiblingNpmCliPath();
   if (npmCli) {
-    return runNodeScript(npmCli, args, cwd, envPatch);
+    return runNodeScript(npmCli, args, cwd, envPatch, signal);
   }
   const env = { ...process.env, ...envPatch };
   if (process.platform === 'win32') {
-    return execFileAsync('cmd.exe', ['/d', '/s', '/c', 'npm', ...args], {
+    return execBuild('cmd.exe', ['/d', '/s', '/c', 'npm', ...args], {
       cwd,
       env,
+      signal,
       maxBuffer: 10 * 1024 * 1024,
     });
   }
-  return execFileAsync('npm', args, {
+  return execBuild('npm', args, {
     cwd,
     env,
+    signal,
     maxBuffer: 10 * 1024 * 1024,
   });
 }
 
 export async function runWebBuild(options: {
   workspaceDir: string;
+  signal?: AbortSignal;
   files: Record<string, string>;
   monorepoNodeModules?: string;
 }): Promise<BuildResult> {
   const logs: string[] = [];
+  const { signal } = options;
+  signal?.throwIfAborted();
   try {
     writeSandboxedFiles(options.workspaceDir, options.files);
-    logs.push(`Wrote ${Object.keys(options.files).length} generated source files to sandbox.`);
+    appendBuildLogs(logs, `Wrote ${Object.keys(options.files).length} generated source files to sandbox.`);
 
     const nmPath = path.join(options.workspaceDir, 'node_modules');
     if (!fs.existsSync(nmPath)) {
       if (options.monorepoNodeModules && fs.existsSync(options.monorepoNodeModules)) {
         fs.symlinkSync(options.monorepoNodeModules, nmPath, 'junction');
-        logs.push('Linked local workspace dependencies.');
+        appendBuildLogs(logs, 'Linked local workspace dependencies.');
       } else {
-        logs.push('Running npm install --no-audit --no-fund...');
-        await runNpm(['install', '--no-audit', '--no-fund'], options.workspaceDir);
+        appendBuildLogs(logs, 'Running npm install --no-audit --no-fund...');
+        await runNpm(['install', '--no-audit', '--no-fund'], options.workspaceDir, undefined, signal);
       }
     }
 
     const viteBin = path.join(options.workspaceDir, 'node_modules', 'vite', 'bin', 'vite.js');
     if (!fs.existsSync(viteBin)) {
-      const buildRes = await runNpm(['run', 'build'], options.workspaceDir);
-      if (buildRes.stdout) logs.push(buildRes.stdout);
+      const buildRes = await runNpm(['run', 'build'], options.workspaceDir, undefined, signal);
+      if (buildRes.stdout) appendBuildLogs(logs, buildRes.stdout);
     } else {
-      logs.push('Building production bundle via Vite...');
-      const viteRes = await runNodeScript(viteBin, ['build'], options.workspaceDir);
-      if (viteRes.stdout) logs.push(viteRes.stdout);
+      appendBuildLogs(logs, 'Building production bundle via Vite...');
+      const viteRes = await runNodeScript(viteBin, ['build'], options.workspaceDir, undefined, signal);
+      if (viteRes.stdout) appendBuildLogs(logs, viteRes.stdout);
     }
 
     const distDir = path.join(options.workspaceDir, 'dist');
@@ -252,11 +390,11 @@ export async function runWebBuild(options: {
       };
     }
 
-    logs.push('Production web build completed successfully.');
+    appendBuildLogs(logs, 'Production web build completed successfully.');
     return { ok: true, distDir, logs };
   } catch (err: any) {
     const detail = err?.stderr || err?.stdout || err?.message || String(err);
-    logs.push(String(detail));
+    appendBuildLogs(logs, String(detail));
     const code: BuildAgentErrorCode = isPathTraversalError(err)
       ? 'ERR_PATH_TRAVERSAL'
       : 'ERR_BUILD_FAILED';
@@ -288,6 +426,7 @@ export async function zipDirectory(dirPath: string): Promise<Uint8Array> {
 
 export async function runAndroidBuild(options: {
   workspaceDir: string;
+  signal?: AbortSignal;
   files: Record<string, string>;
   target: 'debug-apk' | 'release-apk' | 'aab';
   signing?: {
@@ -298,6 +437,8 @@ export async function runAndroidBuild(options: {
   };
   detectEnv?: (workspaceRoot: string) => EnvironmentReport;
 }): Promise<BuildResult> {
+  const { signal } = options;
+  signal?.throwIfAborted();
   const env = (options.detectEnv ?? detectEnvironment)(options.workspaceDir);
   const logs: string[] = [
     `Platform: ${env.platform} (${env.arch})`,
@@ -354,8 +495,8 @@ export async function runAndroidBuild(options: {
     };
   }
 
-  const webRes = await runWebBuild({ workspaceDir: options.workspaceDir, files: options.files });
-  logs.push(...webRes.logs);
+  const webRes = await runWebBuild({ workspaceDir: options.workspaceDir, files: options.files, signal });
+  appendBuildLogs(logs, ...webRes.logs);
   if (!webRes.ok) {
     const code = webRes.code ?? 'ERR_BUILD_FAILED';
     const message = webRes.message || webRes.error || 'Web build step failed before Android packaging.';
@@ -375,14 +516,14 @@ export async function runAndroidBuild(options: {
   try {
     const androidDir = path.join(options.workspaceDir, 'android');
     if (!fs.existsSync(androidDir)) {
-      logs.push('Installing Capacitor Android platform...');
-      await runNpm(['install', '@capacitor/cli', '@capacitor/android'], options.workspaceDir);
+      appendBuildLogs(logs, 'Installing Capacitor Android platform...');
+      await runNpm(['install', '@capacitor/cli', '@capacitor/android'], options.workspaceDir, undefined, signal);
       const capCli = path.join(options.workspaceDir, 'node_modules', '@capacitor', 'cli', 'bin', 'capacitor');
-      await runNodeScript(capCli, ['add', 'android'], options.workspaceDir);
+      await runNodeScript(capCli, ['add', 'android'], options.workspaceDir, undefined, signal);
     }
 
     const capCli = path.join(options.workspaceDir, 'node_modules', '@capacitor', 'cli', 'bin', 'capacitor');
-    await runNodeScript(capCli, ['sync', 'android'], options.workspaceDir);
+    await runNodeScript(capCli, ['sync', 'android'], options.workspaceDir, undefined, signal);
 
     const gradleCmd = process.platform === 'win32'
       ? path.join(androidDir, 'gradlew.bat')
@@ -394,7 +535,7 @@ export async function runAndroidBuild(options: {
           ? 'assembleRelease'
           : 'assembleDebug';
 
-    const gradleArgs = [gradleTask];
+    const gradleArgs = [gradleTask, '--no-daemon'];
     const gradleEnv: Record<string, string | undefined> = {
       ...process.env,
       ANDROID_HOME: env.androidSdk.sdkPath || '',
@@ -453,20 +594,22 @@ export async function runAndroidBuild(options: {
           { encoding: 'utf8', mode: 0o600 },
         );
         // Replace raw password args with non-secret property file reference via env
-        gradleArgs.splice(0, gradleArgs.length, gradleTask);
+        gradleArgs.splice(0, gradleArgs.length, gradleTask, '--no-daemon');
         gradleEnv.ORG_GRADLE_PROJECT_tfSigningProps = propsPath;
       }
 
       if (process.platform === 'win32') {
-        await execFileAsync('cmd.exe', ['/d', '/s', '/c', gradleCmd, ...gradleArgs], {
+        await execBuild('cmd.exe', ['/d', '/s', '/c', gradleCmd, ...gradleArgs], {
           cwd: androidDir,
           env: gradleEnv,
+          signal,
           maxBuffer: 15 * 1024 * 1024,
         });
       } else {
-        await execFileAsync(gradleCmd, gradleArgs, {
+        await execBuild(gradleCmd, gradleArgs, {
           cwd: androidDir,
           env: gradleEnv,
+          signal,
           maxBuffer: 15 * 1024 * 1024,
         });
       }
@@ -490,7 +633,7 @@ export async function runAndroidBuild(options: {
     };
   } catch (err: any) {
     const msg = err?.stderr || err?.stdout || err?.message || String(err);
-    logs.push(String(msg));
+    appendBuildLogs(logs, String(msg));
     const code: BuildAgentErrorCode = isPathTraversalError(err)
       ? 'ERR_PATH_TRAVERSAL'
       : 'ERR_BUILD_FAILED';

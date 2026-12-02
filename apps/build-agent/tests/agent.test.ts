@@ -7,7 +7,7 @@ import { loadOrCreatePairingToken, verifyBearerToken } from '../src/auth.js';
 import { pruneOldWorkspaces, resolveSandboxedWorkspace, writeSandboxedFiles } from '../src/workspace.js';
 import { LocalHostingManager } from '../src/localHost.js';
 import { createBuildAgent } from '../src/app.js';
-import { BuildAgentError, BuildQueue, type BuildResult } from '../src/builder.js';
+import { appendBuildLogs, BuildAgentError, BuildQueue, type BuildResult } from '../src/builder.js';
 import {
   detectEnvironment,
   detectNpmVersion,
@@ -185,6 +185,39 @@ describe('apps/build-agent — pairing auth, sandboxing, env detection, build qu
     } finally {
       agent.destroy();
       await hosting.stopAll();
+    }
+  });
+
+  it('bounds stored log lines and cancels queued and active jobs through authenticated requests', async () => {
+    const logs: string[] = [];
+    appendBuildLogs(logs, Array.from({ length: 550 }, (_, index) => String(index)).join('\n'));
+    expect(logs).toHaveLength(500);
+    expect(logs[0]).toBe('50');
+    expect(logs.at(-1)).toBe('549');
+
+    const queue = new BuildQueue({ concurrency: 1 });
+    const { app, pairingToken } = await createBuildAgent({
+      dataDir: path.join(tmpRoot, 'data'), workspacesDir: path.join(tmpRoot, 'workspaces'), buildQueue: queue,
+    });
+    const active = queue.enqueue(signal => new Promise<void>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }), 'active').catch(error => error);
+    const queued = queue.enqueue(async () => 'must not run', 'queued').catch(error => error);
+    const cancel = (id: string, authenticated = true) => app.inject({
+      method: 'DELETE', url: '/api/builds/' + id,
+      headers: authenticated ? { authorization: `Bearer ${pairingToken}` } : {},
+    });
+    try {
+      expect((await cancel('queued', false)).statusCode).toBe(401);
+      expect((await cancel('queued')).json()).toMatchObject({ status: 'cancelled' });
+      expect(await queued).toMatchObject({ code: 'ERR_BUILD_CANCELLED' });
+      expect(queue.getStats().queued).toBe(0);
+      expect((await cancel('active')).json()).toMatchObject({ status: 'cancelled' });
+      expect(await active).toMatchObject({ code: 'ERR_BUILD_CANCELLED' });
+      await expect(queue.enqueue(async () => 'next')).resolves.toBe('next');
+      expect(queue.getStats().active).toBe(0);
+    } finally {
+      await app.close();
     }
   });
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import Fastify, { FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
@@ -7,6 +8,7 @@ import { isAllowedAgentOrigin, loadOrCreatePairingToken, verifyBearerToken } fro
 import { detectEnvironment, type EnvironmentReport } from './envCheck.js';
 import { LocalHostingManager } from './localHost.js';
 import {
+  appendBuildLogs,
   BuildAgentError,
   type BuildAgentErrorCode,
   BuildQueue,
@@ -225,6 +227,9 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
     );
   });
 
+  app.addHook('preClose', async () => {
+    for (const { id } of buildQueue.listJobs()) buildQueue.cancel(id);
+  });
   app.addHook('onClose', async () => {
     await hosting.stopAll();
   });
@@ -238,21 +243,42 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
 
   app.get('/api/env', async () => envDetector(options.workspacesDir));
 
+  app.get('/api/builds', async () => ({ jobs: buildQueue.listJobs() }));
+  app.delete<{ Params: { id: string } }>('/api/builds/:id', async (request, reply) => {
+    if (buildQueue.cancel(request.params.id)) return { ok: true, status: 'cancelled' };
+    return reply.status(404).send(createErrorPayload({
+      code: 'ERR_BUILD_NOT_FOUND', message: 'No running or queued build has that ID.',
+    }));
+  });
+
   const activeWorkspaces = new Map<string, number>();
-  async function enqueueWorkspace<T>(workspace: string, work: () => Promise<T>): Promise<T> {
+  async function enqueueWorkspace<T>(workspace: string, id: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
     activeWorkspaces.set(workspace, (activeWorkspaces.get(workspace) ?? 0) + 1);
     try {
-      return await buildQueue.enqueue(async () => {
+      return await buildQueue.enqueue(async signal => {
         const protectedWorkspaces = new Set(activeWorkspaces.keys());
         for (const site of hosting.list()) protectedWorkspaces.add(path.dirname(site.distDir));
         pruneOldWorkspaces(options.workspacesDir, { protectedWorkspaces });
-        return work();
-      });
+        return work(signal);
+      }, id);
     } finally {
       const remaining = (activeWorkspaces.get(workspace) ?? 1) - 1;
       if (remaining) activeWorkspaces.set(workspace, remaining);
       else activeWorkspaces.delete(workspace);
     }
+  }
+
+  function getBuildId(header: string | string[] | undefined): string {
+    if (header === undefined) return randomUUID();
+    if (typeof header === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(header)) return header;
+    throw new BuildAgentError({ code: 'ERR_BUILD_FAILED', message: 'Invalid X-Build-Id header.' });
+  }
+
+  async function limitLogs(result: Promise<BuildResult>): Promise<BuildResult> {
+    const outcome = await result;
+    const logs: string[] = [];
+    for (const line of outcome.logs) appendBuildLogs(logs, line);
+    return { ...outcome, logs };
   }
 
   app.post('/api/build/web', async (request, reply) => {
@@ -269,12 +295,15 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
     try {
       const workspaceDir = resolveSandboxedWorkspace(options.workspacesDir, parsed.data.projectId);
       assertSafeBuildFiles(parsed.data.files);
-      const res = await enqueueWorkspace(workspaceDir, () =>
-        webBuilder({
+      const buildId = getBuildId(request.headers['x-build-id']);
+      reply.header('X-Build-Id', buildId);
+      const res = await enqueueWorkspace(workspaceDir, buildId, signal =>
+        limitLogs(webBuilder({
+          signal,
           workspaceDir,
           files: parsed.data.files,
           monorepoNodeModules: options.monorepoNodeModules,
-        }),
+        })),
       );
       if (res.ok) {
         return reply.status(200).send(res);
@@ -302,12 +331,16 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
     try {
       const workspaceDir = resolveSandboxedWorkspace(options.workspacesDir, parsed.data.projectId);
       assertSafeBuildFiles(parsed.data.files);
-      const outcome = await enqueueWorkspace(workspaceDir, async () => {
-        const res = await webBuilder({
+      const buildId = getBuildId(request.headers['x-build-id']);
+      reply.header('X-Build-Id', buildId);
+      const outcome = await enqueueWorkspace(workspaceDir, buildId, async signal => {
+        const res = await limitLogs(webBuilder({
+          signal,
           workspaceDir,
           files: parsed.data.files,
           monorepoNodeModules: options.monorepoNodeModules,
-        });
+        }));
+        signal.throwIfAborted();
         if (!res.ok || !res.distDir) {
           return { ok: false as const, res };
         }
@@ -343,13 +376,16 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
     try {
       const workspaceDir = resolveSandboxedWorkspace(options.workspacesDir, parsed.data.projectId);
       assertSafeBuildFiles(parsed.data.files);
-      const res = await enqueueWorkspace(workspaceDir, () =>
-        androidBuilder({
+      const buildId = getBuildId(request.headers['x-build-id']);
+      reply.header('X-Build-Id', buildId);
+      const res = await enqueueWorkspace(workspaceDir, buildId, signal =>
+        limitLogs(androidBuilder({
+          signal,
           workspaceDir,
           files: parsed.data.files,
           target: parsed.data.target,
           signing: parsed.data.signing,
-        }),
+        })),
       );
       if (res.ok) {
         return reply.status(200).send(res);
