@@ -11,6 +11,7 @@ import {
   DataEngine,
   evaluateCondition,
   executeActionSteps,
+  formatCommandMarkdown,
   isSafeRelativePath,
   isSafeUrl,
   lintCommandScript,
@@ -20,8 +21,10 @@ import {
   migrateProject,
   MIGRATION_STEPS,
   UnsupportedSchemaVersionError,
+  parseCommandScript,
   parseCommandText,
   projectToCommandText,
+  serializeProjectToCommands,
   pushHistory,
   redoHistory,
   retrieveRelevantTemplates,
@@ -739,5 +742,179 @@ describe('lintCommandScript', () => {
     const codes = r.errors.map(e => e.code);
     expect(codes).toContain('DSL_UNKNOWN_TEMPLATE');
     expect(codes).toContain('DSL_UNRESOLVED_COMPONENT_REF');
+  });
+});
+
+describe('DSL deterministic round-trip (e-commerce examples)', () => {
+  const normalizeProject = (p: Record<string, unknown>) => {
+    const clone = JSON.parse(JSON.stringify(p));
+    delete clone.id;
+    delete clone.createdAt;
+    delete clone.updatedAt;
+    return clone;
+  };
+
+  for (const file of ['ecommerce.dsl.md', 'ecommerce-advanced.dsl.md']) {
+    it(`round-trips ${file} losslessly across two serialize/parse/apply cycles`, async () => {
+      const { readFileSync } = await import('node:fs');
+      const { resolve } = await import('node:path');
+      const { createDefaultRegistry } = await import('../../templates/src/index.js');
+      const registry = createDefaultRegistry() as any;
+      const md = readFileSync(resolve(__dirname, '../../../examples', file), 'utf8');
+
+      const parsed0 = parseCommandScript(md);
+      expect(parsed0.valid).toBe(true);
+      expect(parsed0.errors).toHaveLength(0);
+
+      const run = (cmds: any[]) => {
+        const r = applyCommands(createEmptyProject(), cmds, registry);
+        expect(r.errors).toEqual([]);
+        expect(r.ok).toBe(true);
+        return r.project;
+      };
+
+      const p0 = run(parsed0.commands);
+
+      // Cycle 1: serialize -> markdown -> lint -> parse -> apply
+      const t1 = serializeProjectToCommands(p0);
+      const md1 = formatCommandMarkdown(t1, p0.name);
+      const lint1 = lintCommandScript(md1, registry);
+      expect(lint1.errors).toEqual([]);
+      expect(lint1.valid).toBe(true);
+      const parsed1 = parseCommandScript(md1);
+      expect(parsed1.errors).toEqual([]);
+      expect(parsed1.valid).toBe(true);
+      const p1 = run(parsed1.commands);
+
+      // Cycle 2: serialize -> markdown -> parse -> apply
+      const t2 = serializeProjectToCommands(p1);
+      const md2 = formatCommandMarkdown(t2, p1.name);
+      const parsed2 = parseCommandScript(md2);
+      expect(parsed2.errors).toEqual([]);
+      expect(parsed2.valid).toBe(true);
+      const p2 = run(parsed2.commands);
+
+      expect(t2).toBe(t1);
+      expect(md2).toBe(md1);
+      expect(normalizeProject(p1)).toEqual(normalizeProject(p0));
+      expect(normalizeProject(p2)).toEqual(normalizeProject(p1));
+      expect(normalizeProject(p2)).toEqual(normalizeProject(p0));
+
+      // Verify no spurious Dashboard page leaked into the storefront project
+      expect(p2.pages.map((pg) => pg.name)).toEqual([
+        'Storefront',
+        'Product Details',
+        'Cart & Checkout',
+        'Orders',
+        'Admin Panel',
+        'Account',
+      ]);
+
+      if (file === 'ecommerce.dsl.md') {
+        expect(p2.theme.primaryColor).toBe('#235347');
+        expect(p2.theme.accentColor).toBe('#06b6d4');
+        expect(p2.theme.borderRadius).toBe(12);
+        const cartPage = p2.pages.find((pg) => pg.name === 'Cart & Checkout')!;
+        expect(cartPage.components.ec_checkout.props.codOnly).toBe(true);
+        const accountPage = p2.pages.find((pg) => pg.name === 'Account')!;
+        expect(accountPage.components.ec_login.props.enableDemoAccount).toBe(false);
+        expect(accountPage.components.ec_login.props.demoPassword).toBe('');
+      } else {
+        expect(p2.presentation).toBe('cinematic');
+        expect(p2.demoPack).toBe('books');
+        expect(p2.theme.mode).toBe('dark');
+        expect(p2.theme.currency).toBe('VND');
+        expect(p2.theme.locale).toBe('vi-VN');
+        expect(p2.theme.primaryColor).toBe('#a38b60');
+        expect(p2.theme.accentColor).toBe('#e9ce94');
+      }
+    });
+  }
+
+  it('preserves canonical template IDs, escaping, key ordering, advanced properties, and strips secrets', async () => {
+    const { createDefaultRegistry } = await import('../../templates/src/index.js');
+    const registry = createDefaultRegistry() as any;
+
+    const script = `
+      START project.ecommerce_store "Flash & Policy Shop"
+      LOOK editorial
+      DEMO workspace
+      DISABLE local_storage
+      ENABLE seo_sitemap
+      ADD_PAGE "Policies" ICON "Shield"
+      USE marketing.flash_sale TO "Policies" AS promo_flash WITH {"badge":"24h Flash","headline":"Save \\"50%\\"\\nToday\\tNow","subtitle":"Code \`\`\`FLASH\`\`\`\\\\sale"}
+      USE seo.meta TO "Policies" AS seo_block WITH {"title":"Store Policies & SEO"}
+      UPDATE_PROPERTY "promo_flash" style {"padding":"16px","textAlign":"center"}
+      UPDATE_PROPERTY "promo_flash" visibility {"leftSource":"variable","leftKey":"flashActive","operator":"eq","rightValue":true}
+      SEED products []
+      SET ec_checkout.codOnly true
+      SET ec_checkout.shippingFee 25000
+      SET ec_checkout.freeShippingMin 500000
+    `;
+
+    const parsed0 = parseCommandText(script);
+    expect(parsed0.errors).toEqual([]);
+    const r0 = applyCommands(createEmptyProject(), parsed0.commands, registry);
+    expect(r0.errors).toEqual([]);
+    expect(r0.ok).toBe(true);
+    const p0 = r0.project;
+
+    // Canonical template IDs resolved from aliases
+    const policiesPage = p0.pages.find((pg) => pg.name === 'Policies')!;
+    expect(policiesPage.components.promo_flash.templateId).toBe('ecom.hero_banner');
+    expect(policiesPage.components.seo_block.templateId).toBe('ecom.coupon_bar');
+
+    // Inject secrets into a cloned copy to verify stripSecrets() invariant before serialization
+    const withSecrets = JSON.parse(JSON.stringify(p0));
+    withSecrets.apiKey = 'sk-should-never-serialize-root';
+    withSecrets.pages[0].components.ec_hero.props.secretKey = 'sk-should-never-serialize-prop';
+    withSecrets.collections[0].seedData = [];
+
+    const t1 = projectToCommandText(withSecrets);
+    expect(t1).not.toContain('sk-should-never-serialize');
+    expect(t1).not.toContain('apiKey');
+    expect(t1).not.toContain('secretKey');
+    expect(t1).toContain('"ecom.hero_banner"');
+    expect(t1).toContain('"ecom.coupon_bar"');
+    expect(t1).not.toContain('"marketing.flash_sale"');
+    expect(t1).not.toContain('"seo.meta"');
+
+    // Markdown fence adapts cleanly to embedded triple backticks
+    const md1 = formatCommandMarkdown(t1, 'Flash & Policy\nShop');
+    expect(md1.startsWith('# Flash & Policy Shop\n\n````dsl\n')).toBe(true);
+
+    const parsed1 = parseCommandScript(md1);
+    expect(parsed1.errors).toEqual([]);
+    const r1 = applyCommands(createEmptyProject(), parsed1.commands, registry);
+    expect(r1.errors).toEqual([]);
+    expect(r1.ok).toBe(true);
+    const p1 = r1.project;
+
+    expect(normalizeProject(p1)).toEqual(normalizeProject(p0));
+    expect(p1.demoPack).toBe('workspace');
+    expect(p1.collections.find((c) => c.id === 'products')?.seedData).toEqual([]);
+    expect(p1.features).not.toContain('local_storage');
+    expect(p1.features).toContain('seo_sitemap');
+
+    const roundTrippedFlash = p1.pages.find((pg) => pg.name === 'Policies')!.components.promo_flash;
+    expect(roundTrippedFlash.props.headline).toBe('Save "50%"\nToday\tNow');
+    expect(roundTrippedFlash.props.subtitle).toBe('Code ```FLASH```\\sale');
+    expect(roundTrippedFlash.style).toEqual({ padding: '16px', textAlign: 'center' });
+    expect(roundTrippedFlash.visibility).toEqual({
+      leftSource: 'variable',
+      leftKey: 'flashActive',
+      operator: 'eq',
+      rightValue: true,
+    });
+
+    // Deterministic key ordering regardless of property insertion order
+    const reordered = JSON.parse(JSON.stringify(p1));
+    const origProps = reordered.pages[0].components.ec_hero.props;
+    const reversedProps: Record<string, unknown> = {};
+    for (const k of Object.keys(origProps).reverse()) {
+      reversedProps[k] = origProps[k];
+    }
+    reordered.pages[0].components.ec_hero.props = reversedProps;
+    expect(projectToCommandText(reordered)).toBe(projectToCommandText(p1));
   });
 });
