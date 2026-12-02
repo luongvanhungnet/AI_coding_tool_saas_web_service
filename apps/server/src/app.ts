@@ -40,6 +40,27 @@ export interface ServerOptions {
   envBaseUrl?: string;
   envModel?: string;
   auditVerifier?: AuditVerifier;
+  /** Injectable delay for retry backoff (tests pass a zero-delay timer). */
+  retrySleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+const MAX_UPSTREAM_RETRIES = 2;
+const MAX_RETRY_AFTER_MS = 5000;
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(timer); reject(signal?.reason); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function retryDelayMs(resp: Response, attempt: number): number {
+  const header = Number(resp.headers.get('retry-after'));
+  if (Number.isFinite(header) && header > 0) return Math.min(header * 1000, MAX_RETRY_AFTER_MS);
+  const base = 250 * 2 ** attempt;
+  return Math.min(base + Math.random() * base, MAX_RETRY_AFTER_MS);
 }
 
 export function loadLocalEnvFile(envPath: string): Record<string, string> {
@@ -211,6 +232,7 @@ export async function createServer(options: ServerOptions): Promise<{ app: Fasti
   const db = new StudioDatabase(options.dataDir, { defaultModel: options.envModel, defaultBaseUrl: options.envBaseUrl });
   const demoCatalog = createDemoCatalog(options.demoDatabaseUrl);
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const sleep = options.retrySleep ?? defaultSleep;
   const envApiKey = options.envApiKey ?? process.env.DEEPSEEK_API_KEY ?? '';
   const hasEnvFallback = Boolean(envApiKey && !envApiKey.includes('your_'));
 
@@ -370,6 +392,7 @@ export async function createServer(options: ServerOptions): Promise<{ app: Fasti
     project: Project,
     audit?: { input: ProjectAuditInput; feedback: string },
     build?: { stage: BuildStage; plan?: string; validationFeedback?: string },
+    clientSignal?: AbortSignal,
   ) => {
     const settings = db.getAiSettings();
     if (!settings.enabled) {
@@ -475,9 +498,12 @@ If another stage owns work, leave that work to that stage. If validationFeedback
         : userPrompt;
 
     try {
-      const callProvider = (strictFormat: boolean) => fetchFn(`${settings.baseUrl}/chat/completions`, {
+      const upstreamSignal = clientSignal
+        ? AbortSignal.any([AbortSignal.timeout(60000), clientSignal])
+        : AbortSignal.timeout(60000);
+      const callProviderOnce = (strictFormat: boolean) => fetchFn(`${settings.baseUrl}/chat/completions`, {
         method: 'POST',
-        signal: AbortSignal.timeout(60000),
+        signal: upstreamSignal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${key}`,
@@ -492,6 +518,20 @@ If another stage owns work, leave that work to that stage. If validationFeedback
           ],
         }),
       });
+      const callProvider = async (strictFormat: boolean) => {
+        let attempt = 0;
+        for (;;) {
+          const r = await callProviderOnce(strictFormat);
+          if ((r.status === 429 || r.status >= 500) && attempt < MAX_UPSTREAM_RETRIES) {
+            const delay = retryDelayMs(r, attempt);
+            attempt += 1;
+            await r.body?.cancel().catch(() => undefined);
+            await sleep(delay, upstreamSignal);
+            continue;
+          }
+          return r;
+        }
+      };
       let resp = await callProvider(true);
       if (resp.status === 400) {
         const rejectText = await resp.clone().text().catch(() => '');
@@ -586,6 +626,9 @@ If another stage owns work, leave that work to that stage. If validationFeedback
         ? { ok: true as const, plan, usage }
         : { ok: false as const, status: 422, retryable: true, error: plan.errors.join('; '), plan, usage };
     } catch (err) {
+      if (clientSignal?.aborted) {
+        return { ok: false as const, status: 499, retryable: false, error: 'Request cancelled by client.' };
+      }
       const error = err instanceof Error ? err.message : 'Failed to communicate with DeepSeek.';
       db.recordAiRequest({
         ...request,
@@ -641,12 +684,14 @@ If another stage owns work, leave that work to that stage. If validationFeedback
       };
     }
     const build = stage ? { stage, plan: buildPlan } : undefined;
-    let result = await requestAiPlan(instruction, project, undefined, build);
+    const clientAbort = new AbortController();
+    reply.raw.on('close', () => { if (!reply.raw.writableFinished) clientAbort.abort(); });
+    let result = await requestAiPlan(instruction, project, undefined, build, clientAbort.signal);
     if (build && build.stage !== 'plan' && !result.ok && result.status === 422) {
       result = await requestAiPlan(instruction, project, undefined, {
         ...build,
         validationFeedback: result.error.slice(0, 2000),
-      });
+      }, clientAbort.signal);
     }
     if (!result.ok) {
       const { plan, usage, error } = result;

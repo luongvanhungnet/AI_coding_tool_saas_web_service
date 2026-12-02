@@ -1153,4 +1153,63 @@ describe('apps/server — Fastify + SQLite + DeepSeek integration', () => {
       await app.close();
     }
   });
+  const okBody = () => Response.json({ choices: [{ message: { content: JSON.stringify({ script: formatCommandMarkdown('SET mode dark') }) } }] });
+  const gen = (app: Awaited<ReturnType<typeof createServer>>['app']) => app.inject({
+    method: 'POST', url: '/api/ai/generate',
+    payload: { instruction: 'Build an app', project: createEmptyProject(), stage: 'plan' },
+  });
+
+  it('retries 429 and recovers without extra quota use', async () => {
+    let calls = 0;
+    const { app, db } = await createServer({
+      dataDir: tmpDir, envApiKey: 'sk-test-retry-key', retrySleep: async () => undefined,
+      fetchImpl: async () => (++calls < 3 ? new Response('slow', { status: 429, headers: { 'retry-after': '30' } }) : okBody()),
+    });
+    try {
+      const res = await gen(app);
+      expect(res.statusCode).not.toBe(502);
+      expect(calls).toBe(3);
+      expect(db.getRequestsTodayCount()).toBe(1);
+    } finally { await app.close(); }
+  });
+
+  it('does not count persistent 503 outages toward the daily quota', async () => {
+    let calls = 0;
+    const { app, db } = await createServer({
+      dataDir: tmpDir, envApiKey: 'sk-test-503-key', retrySleep: async () => undefined,
+      fetchImpl: async () => { calls++; return new Response('down', { status: 503 }); },
+    });
+    try {
+      expect((await gen(app)).statusCode).toBe(502);
+      expect(calls).toBe(3);
+      expect(db.getRequestsTodayCount()).toBe(0);
+    } finally { await app.close(); }
+  });
+
+  it('propagates client disconnect to the upstream fetch without retrying', async () => {
+    let calls = 0;
+    let aborted!: () => void;
+    const upstreamAborted = new Promise<void>(resolve => { aborted = resolve; });
+    const { app } = await createServer({
+      dataDir: tmpDir, envApiKey: 'sk-test-abort-key', retrySleep: async () => undefined,
+      fetchImpl: (_url, init) => new Promise<Response>((_resolve, reject) => {
+        calls++;
+        init?.signal?.addEventListener('abort', () => { aborted(); reject(new Error('aborted')); });
+      }),
+    });
+    try {
+      await app.listen({ port: 0, host: '127.0.0.1' });
+      const addr = app.server.address() as { port: number };
+      const ctrl = new AbortController();
+      const pending = fetch(`http://127.0.0.1:${addr.port}/api/ai/generate`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctrl.signal,
+        body: JSON.stringify({ instruction: 'Build an app', project: createEmptyProject(), stage: 'plan' }),
+      }).catch(() => undefined);
+      while (calls === 0) await new Promise(r => setTimeout(r, 10));
+      ctrl.abort();
+      await pending;
+      await upstreamAborted;
+      expect(calls).toBe(1);
+    } finally { await app.close(); }
+  });
 });

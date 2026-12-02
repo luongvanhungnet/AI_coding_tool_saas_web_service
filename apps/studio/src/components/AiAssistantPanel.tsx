@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   AlertTriangle,
   History,
@@ -71,6 +71,7 @@ export const AiAssistantPanel: React.FC<{ onClose?: () => void }> = ({ onClose }
   const instructionLength = instruction.trim().length;
   const instructionTooLong = instructionLength > MAX_AI_PROMPT_LENGTH;
   const [loading, setLoading] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [results, setResults] = useState<BuildResult[]>([]);
   const [activeStage, setActiveStage] = useState<string | null>(null);
@@ -129,6 +130,8 @@ export const AiAssistantPanel: React.FC<{ onClose?: () => void }> = ({ onClose }
   const handleGenerate = async (promptText?: string) => {
     const q = (promptText ?? instruction).trim();
     if (!q || q.length > MAX_AI_PROMPT_LENGTH || loading) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoading(true);
     setErrorMsg(null);
     setResults([]);
@@ -139,10 +142,12 @@ export const AiAssistantPanel: React.FC<{ onClose?: () => void }> = ({ onClose }
 
     try {
       for (const stage of BUILD_STAGES) {
+        if (controller.signal.aborted) throw new DOMException('Build cancelled.', 'AbortError');
         stageLabel = stage.label;
         setActiveStage(stageLabel);
         const response = await fetch('/api/ai/generate', {
           method: 'POST',
+          signal: controller.signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ instruction: q, project: current, stage: stage.id, buildPlan }),
         });
@@ -174,8 +179,10 @@ export const AiAssistantPanel: React.FC<{ onClose?: () => void }> = ({ onClose }
       if (startedStore) useStudioStore.getState().setEditorMode('preview');
       notify('DeepSeek completed all four stages.', 'success');
     } catch (error) {
-      setErrorMsg(stageLabel + '. ' + (error instanceof Error ? error.message : 'The build stopped.'));
+      if (controller.signal.aborted) setErrorMsg('Build cancelled. Earlier completed stages are saved.');
+      else setErrorMsg(stageLabel + '. ' + (error instanceof Error ? error.message : 'The build stopped.'));
     } finally {
+      abortRef.current = null;
       setActiveStage(null);
       setLoading(false);
       void fetchConfigAndHistory();
@@ -224,19 +231,23 @@ export const AiAssistantPanel: React.FC<{ onClose?: () => void }> = ({ onClose }
           <button
             type="button"
             data-testid="ai-settings-btn"
+            aria-label="DeepSeek API Settings & History"
+            aria-expanded={settingsOpen}
             onClick={() => setSettingsOpen((s) => !s)}
             className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300"
             title="DeepSeek API Settings & History"
           >
-            <Settings2 size={14} />
+            <Settings2 size={14} aria-hidden="true" />
           </button>
           {onClose && (
             <button
               type="button"
+              data-testid="ai-close-btn"
+              aria-label="Close AI Assistant"
               onClick={onClose}
               className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400"
             >
-              <X size={14} />
+              <X size={14} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -486,6 +497,17 @@ export const AiAssistantPanel: React.FC<{ onClose?: () => void }> = ({ onClose }
                   ? <p role="alert" className="text-red-300">Shorten the prompt to send it.</p>
                   : <p>Shift+Enter for a new line</p>}
               </div>
+              {loading && (
+                <button
+                  type="button"
+                  data-testid="ai-cancel-btn"
+                  aria-label="Cancel AI build"
+                  onClick={() => abortRef.current?.abort()}
+                  className="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white"
+                >
+                  Cancel
+                </button>
+              )}
               <button
                 type="submit"
                 data-testid="ai-send-btn"

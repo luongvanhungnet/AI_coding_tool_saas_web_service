@@ -324,7 +324,7 @@ export class StudioDatabase {
 
   getRequestsTodayCount(dateKey = new Date().toISOString().slice(0, 10)): number {
     const row = this.db
-      .prepare('SELECT COUNT(*) AS cnt FROM ai_requests WHERE date_key = ?')
+      .prepare("SELECT COUNT(*) AS cnt FROM ai_requests WHERE date_key = ? AND status != 'error'")
       .get(dateKey) as { cnt: number };
     return Number(row?.cnt ?? 0);
   }
