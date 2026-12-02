@@ -60,7 +60,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T25` | Commerce coupon redemption caps, min-subtotal & CSV export hardening | `packages/core` | P1 | `T08` | `G2` | commit 83d492e, 15 sales / 56 core+sales / 236 total |
 | [x] | `T26` | AES-256-GCM key rotation & tamper/wrong-key error handling | `apps/server` | P1 | `T01` | `H` | commit 66ba46d, 19 server / 241 total |
 | [x] | `T27` | Relevant-template retriever determinism, alias boost & budget cap | `packages/core` | P1 | `T02` | `H` | commit 9e57af7, 45 core / 245 total |
-| [ ] | `T28` | Project audit oscillation & no-op repair loop detection | `apps/server`, `packages/core` | P1 | `T04` | `H2` |
+| [x] | `T28` | Project audit oscillation & no-op repair loop detection | `apps/server`, `packages/core` | P1 | `T04` | `H2` |
 | [x] | `T29` | Server demo catalog idempotency & `seed-demo-catalog --verify` | `apps/server`, `packages/core`, `scripts/` | P1 | — | `H` | commit 7bef5a9, 23 server / 249 total |
 | [x] | `T30` | Server body size limits, CORS allowlist & AI history pagination bounds | `apps/server` | P0 | `T26` | `H2` | commit 90f04d7, 26 server / 252 total |
 | [x] | `T31` | VNPay 2.1.0 IPN idempotency, `vnp_Amount` check & replay guard | `packages/generator` | P1 | `T13` | `I` | commit 7aa3abd, 6 vnpay / 253 total |
@@ -698,7 +698,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T28 — Project audit oscillation & no-op repair loop detection
+### [x] T28 — Project audit oscillation & no-op repair loop detection — commit 4fbeed9, 7 focused / 297 unit / 14 e2e pass
 - **Workspace**: `apps/server`, `packages/core`
 - **Priority**: P1 | **Depends On**: `T04` | **Parallel Group**: `H2`
 - **Target Files**:
