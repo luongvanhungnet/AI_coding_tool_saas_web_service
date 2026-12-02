@@ -81,7 +81,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [x] | `T46` | Enhance `verify-all.mjs` with `--only`, `--skip`, `--markdown` & `--assert-clean` | `scripts/` | P1 | `T20` | `L` |
 | [x] | `T47` | Legacy 2D Game Studio (`server.js`) automated health & starter tests | root, `tests/` | P1 | — | `L` |
 | [x] | `T48` | Examples DSL regression suite (`compile-dsl --check` + `openapi.json`) | `packages/generator`, `examples/` | P1 | — | `L` |
-| [ ] | `T49` | Docs & CLI flag consistency checker (`scripts/check-docs.mjs`) | `scripts/`, root | P2 | `T46` | `L2` |
+| [x] | `T49` | Docs & CLI flag consistency checker (`scripts/check-docs.mjs`) | `scripts/`, root | P2 | `T46` | `L2` |
 | [ ] | `T50` | Full release-readiness verification & `TEST_REPORT.md` / `CHANGELOG.md` sync | `scripts/`, root | P0 | `T20`, `T46`, `T48`, `T49` | `L2` |
 
 > **Parallelism Rule**: Tasks sharing no transitive `Depends On` edge and touching disjoint `Target Files` (e.g., `T01`, `T05`, `T06`, `T08`, `T09`, `T12`, `T15`, `T16`, `T19`) can be assigned simultaneously to parallel AI coding agents in separate worktrees.
@@ -1125,7 +1125,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ---
 
-### [ ] T49 — Docs & CLI flag consistency checker (`scripts/check-docs.mjs`)
+### [x] T49 — Docs & CLI flag consistency checker (`scripts/check-docs.mjs`) — commit 05f014c, 14 scripts / 17 links checked, 310 unit pass
 - **Workspace**: `scripts/`, root
 - **Priority**: P2 | **Depends On**: `T46` | **Parallel Group**: `L2`
 - **Target Files**:
