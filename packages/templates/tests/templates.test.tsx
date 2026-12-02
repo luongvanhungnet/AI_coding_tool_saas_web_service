@@ -6,11 +6,18 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   applyCommands,
+  assertSafeObject,
   createEmptyProject,
+  CURRENT_SCHEMA_VERSION,
   DataEngine,
+  formatCommandMarkdown,
+  lintCommandScript,
   MemoryStorageAdapter,
+  migrateProject,
   parseCommandScript,
   ProjectSchema,
+  serializeProjectToCommands,
+  stripSecrets,
   TemplateRegistry,
   type ComponentInstance,
   type DataCollection,
@@ -25,6 +32,7 @@ import {
   defaultRegistry,
   FALLBACK_ICON,
   ICON_MAP,
+  PageRenderer,
   renderLucideIcon,
   TemplateNodeRenderer,
 } from '../src/index.js';
@@ -93,7 +101,7 @@ describe('packages/templates — centralized template library', () => {
     expect(registry.resolveId('ecommerce.cart')).toBe('ecom.cart_panel');
   });
 
-  it('builds all 5 complete project templates exclusively from registered reusable templates', () => {
+  it('builds all 15 complete project templates exclusively from registered reusable templates', () => {
     const registry = createDefaultRegistry();
 
     for (const meta of COMPLETE_PROJECT_TEMPLATES) {
@@ -558,6 +566,282 @@ describe('packages/templates — 100-template render & propsSchema smoke suite',
 
       expect(markup.trim().length, `${templateId} rendered empty markup`).toBeGreaterThan(0);
       expect(markup).not.toContain('Unknown template:');
+    },
+  );
+});
+
+function normalizeProjectForRoundTrip(project: Project): Record<string, unknown> {
+  const clone = JSON.parse(JSON.stringify(project)) as Record<string, unknown>;
+  delete clone.id;
+  delete clone.createdAt;
+  delete clone.updatedAt;
+  return clone;
+}
+
+describe('packages/templates — CompleteProject (15 presets) schema & DSL lint suite', () => {
+  it('registers all 15 unique CompleteProject presets with valid metadata and icons', () => {
+    expect(COMPLETE_PROJECT_TEMPLATES).toHaveLength(15);
+
+    const registeredComplete = defaultRegistry.listByCategory('CompleteProject');
+    expect(registeredComplete).toHaveLength(15);
+
+    const presetIds = COMPLETE_PROJECT_TEMPLATES.map((meta) => meta.id);
+    const registeredIds = registeredComplete.map((def) => def.manifest.id);
+    expect(new Set(presetIds).size).toBe(15);
+    expect(registeredIds).toEqual(presetIds);
+
+    for (const meta of COMPLETE_PROJECT_TEMPLATES) {
+      expect(meta.id).toMatch(/^project\.[a-z0-9_]+$/);
+      expect(meta.name.trim().length).toBeGreaterThan(0);
+      expect(meta.description.trim().length).toBeGreaterThan(0);
+      expect(Object.prototype.hasOwnProperty.call(ICON_MAP, meta.icon), `${meta.id} icon "${meta.icon}" missing from ICON_MAP`).toBe(true);
+    }
+  });
+
+  it.each(COMPLETE_PROJECT_TEMPLATES.map((meta) => [meta.id, meta.name, meta] as const))(
+    'validates %s (%s) through ProjectSchema, migrateProject, stripSecrets, refs, and DSL lint',
+    (presetId, _presetName, meta) => {
+      const registry = createDefaultRegistry();
+      const rawProject = createProjectFromCompleteTemplate(presetId);
+
+      // 1. ProjectSchema.parse() & safe object checks
+      expect(() => assertSafeObject(rawProject, presetId)).not.toThrow();
+      const parsed = ProjectSchema.parse(rawProject);
+      expect(parsed.pages.length).toBeGreaterThanOrEqual(1);
+      expect(parsed.description.trim().length).toBeGreaterThan(0);
+
+      // Registry buildProject, manifest props, and preview card render parity
+      const def = registry.get(presetId);
+      expect(def?.buildProject).toBeDefined();
+      const presetDefaults = registry.getDefaultProps(presetId);
+      expect(registry.validateProps(presetId, presetDefaults).valid).toBe(true);
+      const fromRegistry = ProjectSchema.parse(def!.buildProject!(`Custom ${meta.name}`));
+      expect(fromRegistry.name).toBe(`Custom ${meta.name}`);
+      const cardProject = buildRenderFixtureProject(presetId, presetDefaults, false);
+      const cardMarkup = renderToStaticMarkup(
+        React.createElement(
+          AppRuntimeProvider,
+          {
+            project: cardProject,
+            namespace: `preset-card-${presetId}`,
+            storage: new MemoryStorageAdapter(),
+          },
+          React.createElement(TemplateNodeRenderer, {
+            page: cardProject.pages[0],
+            componentId: 'target_comp',
+            registry,
+          }),
+        ),
+      );
+      expect(cardMarkup).toContain(meta.name.replace(/&/g, '&amp;'));
+      expect(cardMarkup).not.toContain('Unknown template:');
+
+      // 2. migrateProject() passes cleanly with zero warnings and idempotent output
+      const migrated = migrateProject(parsed);
+      expect(migrated.migratedFrom).toBe(CURRENT_SCHEMA_VERSION);
+      expect(migrated.migratedTo).toBe(CURRENT_SCHEMA_VERSION);
+      expect(migrated.warnings, `${presetId} produced migration warnings`).toEqual([]);
+      expect(migrated.project).toEqual(parsed);
+
+      // 3. stripSecrets() leaves preset intact (no secret or forbidden keys present)
+      const stripped = stripSecrets(parsed);
+      expect(stripped).toEqual(parsed);
+      expect(() => ProjectSchema.parse(stripped)).not.toThrow();
+
+      // 4. Page, collection, field, component tree & prop reference integrity
+      const collectionMap = new Map(parsed.collections.map((c) => [c.id, c]));
+      const pageIdentifiers = new Set<string>();
+      const seenPageIds = new Set<string>();
+      const seenPageNames = new Set<string>();
+      const seenPageSlugs = new Set<string>();
+
+      for (const page of parsed.pages) {
+        expect(seenPageIds.has(page.id), `${presetId} duplicate page id "${page.id}"`).toBe(false);
+        expect(seenPageNames.has(page.name.toLowerCase()), `${presetId} duplicate page name "${page.name}"`).toBe(false);
+        expect(seenPageSlugs.has(page.slug), `${presetId} duplicate page slug "${page.slug}"`).toBe(false);
+        seenPageIds.add(page.id);
+        seenPageNames.add(page.name.toLowerCase());
+        seenPageSlugs.add(page.slug);
+        pageIdentifiers.add(page.id);
+        pageIdentifiers.add(page.name.toLowerCase());
+        pageIdentifiers.add(page.slug);
+      }
+
+      // Seed data IDs must be unique and every seed record must pass DataEngine.validateRecord()
+      const dataEngine = new DataEngine({
+        collections: parsed.collections,
+        namespace: `seed-check-${presetId}`,
+        storage: new MemoryStorageAdapter(),
+      });
+      for (const col of parsed.collections) {
+        const seedIds = new Set<string>();
+        for (const row of col.seedData) {
+          if (typeof row.id === 'string') {
+            expect(seedIds.has(row.id), `${presetId}.${col.id} duplicate seed id "${row.id}"`).toBe(false);
+            seedIds.add(row.id);
+          }
+          const validation = dataEngine.validateRecord(col.id, row);
+          expect(
+            validation.valid,
+            `${presetId}.${col.id} seed record "${String(row.id ?? '')}" failed validation: ${validation.errors.join('; ')}`,
+          ).toBe(true);
+        }
+      }
+
+      const globalCompIds = new Set<string>();
+      for (const page of parsed.pages) {
+        const reachable = new Set<string>();
+        const visit = (compId: string, expectedParent: string | null) => {
+          expect(reachable.has(compId), `${presetId}.${page.name} cycle detected at "${compId}"`).toBe(false);
+          const comp = page.components[compId];
+          expect(comp, `${presetId}.${page.name} missing component "${compId}"`).toBeDefined();
+          expect(comp.id).toBe(compId);
+          expect(comp.parentId, `${presetId}.${page.name}.${compId} parentId mismatch`).toBe(expectedParent);
+          reachable.add(compId);
+
+          if (comp.childIds.length > 0) {
+            const manifest = registry.getManifest(comp.templateId);
+            expect(
+              manifest?.isContainer,
+              `${presetId}.${page.name}.${compId} (${comp.templateId}) has children but isContainer is falsy`,
+            ).toBe(true);
+            for (const childId of comp.childIds) {
+              visit(childId, compId);
+            }
+          }
+        };
+
+        for (const rootId of page.rootComponentIds) {
+          visit(rootId, null);
+        }
+
+        const allPageCompIds = Object.keys(page.components);
+        expect(reachable.size, `${presetId}.${page.name} has orphan components`).toBe(allPageCompIds.length);
+
+        for (const comp of Object.values(page.components)) {
+          expect(globalCompIds.has(comp.id), `${presetId} duplicate component id "${comp.id}" across pages`).toBe(false);
+          globalCompIds.add(comp.id);
+
+          expect(registry.has(comp.templateId), `${presetId} unknown template "${comp.templateId}"`).toBe(true);
+          const manifest = registry.getManifest(comp.templateId)!;
+          expect(manifest.category).not.toBe('CompleteProject');
+          expect(parsed.templateVersions[comp.templateId]).toBe(comp.templateVersion);
+
+          if (comp.dataBinding?.collectionId) {
+            expect(
+              collectionMap.has(comp.dataBinding.collectionId),
+              `${presetId}.${page.name}.${comp.id}.dataBinding references unknown collection "${comp.dataBinding.collectionId}"`,
+            ).toBe(true);
+          }
+
+          const propCheck = registry.validateProps(comp.templateId, comp.props);
+          expect(
+            propCheck.valid,
+            `${presetId}.${page.name}.${comp.id} (${comp.templateId}) invalid props: ${propCheck.errors.join('; ')}`,
+          ).toBe(true);
+
+          const compCollectionId =
+            typeof comp.props.collectionId === 'string' && comp.props.collectionId.trim()
+              ? comp.props.collectionId.trim()
+              : undefined;
+
+          for (const [propKey, propSchema] of Object.entries(manifest.properties)) {
+            const rawVal = comp.props[propKey];
+            if (typeof rawVal !== 'string' || !rawVal.trim()) continue;
+            const val = rawVal.trim();
+
+            if (propSchema.type === 'collection') {
+              expect(
+                collectionMap.has(val),
+                `${presetId}.${page.name}.${comp.id}.${propKey} references unknown collection "${val}"`,
+              ).toBe(true);
+            } else if (propSchema.type === 'field' && compCollectionId) {
+              const col = collectionMap.get(compCollectionId);
+              expect(col, `${presetId}.${page.name}.${comp.id} missing collection "${compCollectionId}"`).toBeDefined();
+              const fieldNames = new Set(col!.fields.map((f) => f.name));
+              expect(
+                fieldNames.has(val),
+                `${presetId}.${page.name}.${comp.id}.${propKey} references unknown field "${val}" on collection "${compCollectionId}"`,
+              ).toBe(true);
+            } else if (propSchema.type === 'page') {
+              expect(
+                pageIdentifiers.has(val) || pageIdentifiers.has(val.toLowerCase()),
+                `${presetId}.${page.name}.${comp.id}.${propKey} references unknown page "${val}"`,
+              ).toBe(true);
+            }
+          }
+        }
+      }
+
+      // 5. serializeProjectToCommands() -> lintCommandScript() with zero errors/warnings
+      const script = serializeProjectToCommands(parsed, registry);
+      expect(script.trim().length).toBeGreaterThan(0);
+
+      const lint = lintCommandScript(script, registry as TemplateRegistry<unknown>);
+      expect(
+        lint.errors,
+        `${presetId} DSL lint errors: ${lint.errors.map((e) => `[L${e.line} ${e.code}] ${e.message}`).join('; ')}`,
+      ).toEqual([]);
+      expect(lint.warnings, `${presetId} DSL lint warnings`).toEqual([]);
+      expect(lint.valid).toBe(true);
+
+      const markdownScript = formatCommandMarkdown(script, parsed.name);
+      const mdLint = lintCommandScript(markdownScript, registry as TemplateRegistry<unknown>);
+      expect(mdLint.valid).toBe(true);
+      expect(mdLint.errors).toEqual([]);
+      expect(mdLint.warnings).toEqual([]);
+
+      // START <presetId> shorthand also lints and compiles cleanly
+      const startScript = `START ${presetId} "${meta.name}"`;
+      const startLint = lintCommandScript(startScript, registry as TemplateRegistry<unknown>);
+      expect(startLint.valid, `${presetId} START lint errors: ${startLint.errors.map((e) => e.message).join('; ')}`).toBe(true);
+      expect(startLint.errors).toEqual([]);
+      const startParsed = parseCommandScript(startScript);
+      expect(startParsed.valid).toBe(true);
+      const startApplied = applyCommands(createEmptyProject(), startParsed.commands, registry);
+      expect(startApplied.ok, `${presetId} START apply errors: ${startApplied.errors.map((e) => e.message).join('; ')}`).toBe(true);
+      expect(() => ProjectSchema.parse(startApplied.project)).not.toThrow();
+
+      // Template lockfile generated for this preset verifies with zero warnings
+      const lockfile = registry.generateTemplateLock(parsed);
+      const lockCheck = registry.verifyTemplateLock(parsed, lockfile);
+      expect(lockCheck.valid, `${presetId} lockfile failed: ${lockCheck.warnings.join('; ')}`).toBe(true);
+      expect(lockCheck.missing).toEqual([]);
+      expect(lockCheck.versionMismatches).toEqual([]);
+      expect(lockCheck.warnings).toEqual([]);
+
+      // 6. Round-trip parse -> applyCommands -> deterministic re-serialization
+      const parsedScript = parseCommandScript(script);
+      expect(parsedScript.valid, `${presetId} DSL parse errors: ${parsedScript.errors.map((e) => e.message).join('; ')}`).toBe(true);
+      expect(parsedScript.errors).toEqual([]);
+
+      const applied = applyCommands(createEmptyProject(), parsedScript.commands, registry);
+      expect(applied.ok, `${presetId} DSL apply errors: ${applied.errors.map((e) => e.message).join('; ')}`).toBe(true);
+      expect(applied.errors).toEqual([]);
+
+      const roundTripped = ProjectSchema.parse(applied.project);
+      expect(normalizeProjectForRoundTrip(roundTripped)).toEqual(normalizeProjectForRoundTrip(parsed));
+      expect(serializeProjectToCommands(roundTripped, registry)).toBe(script);
+
+      // 7. Every page renders cleanly inside AppRuntimeProvider without unknown template errors
+      for (const page of parsed.pages) {
+        const html = renderToStaticMarkup(
+          React.createElement(
+            AppRuntimeProvider,
+            {
+              project: parsed,
+              namespace: `complete-${presetId}-${page.id}`,
+              storage: new MemoryStorageAdapter(),
+            },
+            React.createElement(PageRenderer, {
+              page,
+              registry,
+            }),
+          ),
+        );
+        expect(html.trim().length, `${presetId}.${page.name} rendered empty markup`).toBeGreaterThan(0);
+        expect(html).not.toContain('Unknown template:');
+      }
     },
   );
 });
