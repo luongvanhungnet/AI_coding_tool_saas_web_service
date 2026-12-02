@@ -63,7 +63,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 | [ ] | `T28` | Project audit oscillation & no-op repair loop detection | `apps/server`, `packages/core` | P1 | `T04` | `H2` |
 | [x] | `T29` | Server demo catalog idempotency & `seed-demo-catalog --verify` | `apps/server`, `packages/core`, `scripts/` | P1 | — | `H` | commit 7bef5a9, 23 server / 249 total |
 | [x] | `T30` | Server body size limits, CORS allowlist & AI history pagination bounds | `apps/server` | P0 | `T26` | `H2` | commit 90f04d7, 26 server / 252 total |
-| [ ] | `T31` | VNPay 2.1.0 IPN idempotency, `vnp_Amount` check & replay guard | `packages/generator` | P1 | `T13` | `I` |
+| [x] | `T31` | VNPay 2.1.0 IPN idempotency, `vnp_Amount` check & replay guard | `packages/generator` | P1 | `T13` | `I` | commit 7aa3abd, 6 vnpay / 253 total |
 | [ ] | `T32` | Exported support ticket lifecycle, rate limiting & admin reply workflow | `packages/generator` | P1 | `T09` | `I` |
 | [ ] | `T33` | Store SEO emitter XML escaping, canonical URLs & JSON-LD validation | `packages/generator` | P1 | — | `I` |
 | [ ] | `T34` | Auth companion PBKDF2 constant-time verify & session revocation | `packages/generator`, `packages/core` | P1 | `T10` | `I2` |
@@ -762,7 +762,7 @@ Every AI coding agent executing a task from this file MUST follow these rules:
 
 ## Track I: Full-Stack Generator, SEO, Support & Checkout (`packages/generator`)
 
-### [ ] T31 — VNPay 2.1.0 IPN idempotency, `vnp_Amount` check & replay guard
+### [x] T31 — VNPay 2.1.0 IPN idempotency, `vnp_Amount` check & replay guard — commit 7aa3abd, 6 vnpay / 253 total pass
 - **Workspace**: `packages/generator`
 - **Priority**: P1 | **Depends On**: `T13` | **Parallel Group**: `I`
 - **Target Files**:
