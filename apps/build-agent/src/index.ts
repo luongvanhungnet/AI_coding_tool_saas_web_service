@@ -12,6 +12,7 @@ const HOST = '127.0.0.1'; // Loopback only by default for security
 
 const { app, pairingToken } = await createBuildAgent({
   dataDir: DATA_DIR,
+  rotatePairingToken: process.argv.includes("--rotate-pairing-token"),
   workspacesDir: WORKSPACES_DIR,
   monorepoNodeModules: MONOREPO_NM,
 });

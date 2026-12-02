@@ -9,6 +9,7 @@ import { writeSandboxedFiles } from './workspace.js';
 const execFileAsync = promisify(execFile);
 
 export type BuildAgentErrorCode =
+  | 'ERR_AUTH_RATE_LIMITED'
   | 'ERR_UNAUTHORIZED'
   | 'ERR_ORIGIN_FORBIDDEN'
   | 'ERR_PATH_TRAVERSAL'
@@ -22,6 +23,8 @@ export const DEFAULT_MAX_BUILD_QUEUE_DEPTH = 5;
 
 export function defaultInstructionForCode(code: BuildAgentErrorCode): string {
   switch (code) {
+    case 'ERR_AUTH_RATE_LIMITED':
+      return 'Wait for the pairing lockout to expire and retry with the current token.';
     case 'ERR_UNAUTHORIZED':
       return 'Include the build-agent pairing token in the Authorization: Bearer <token> header.';
     case 'ERR_ORIGIN_FORBIDDEN':

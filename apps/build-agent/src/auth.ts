@@ -7,10 +7,10 @@ export interface PairingState {
   createdAt: string;
 }
 
-export function loadOrCreatePairingToken(dataDir: string): PairingState {
+export function loadOrCreatePairingToken(dataDir: string, rotate = false): PairingState {
   fs.mkdirSync(dataDir, { recursive: true });
   const filePath = path.join(dataDir, 'pairing.json');
-  if (fs.existsSync(filePath)) {
+  if (!rotate && fs.existsSync(filePath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as PairingState;
       if (parsed && typeof parsed.token === 'string' && parsed.token.length >= 32) {
@@ -24,17 +24,21 @@ export function loadOrCreatePairingToken(dataDir: string): PairingState {
     token: crypto.randomBytes(24).toString('hex'),
     createdAt: new Date().toISOString(),
   };
-  fs.writeFileSync(filePath, JSON.stringify(state, null, 2), { encoding: 'utf8', mode: 0o600 });
+  const temporary = path.join(dataDir, `.pairing-${crypto.randomUUID()}.json`);
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(state, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.renameSync(temporary, filePath);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
   return state;
 }
 
 export function verifyBearerToken(authHeader: string | undefined, expectedToken: string): boolean {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
-  const candidate = authHeader.slice('Bearer '.length).trim();
-  const a = Buffer.from(candidate, 'utf8');
-  const b = Buffer.from(expectedToken, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  const candidate = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const digest = (token: string) => crypto.createHash('sha256').update(token).digest();
+  const matches = crypto.timingSafeEqual(digest(candidate), digest(expectedToken));
+  return matches && candidate.length > 0;
 }
 
 const ALLOWED_ORIGIN_PATTERNS = [

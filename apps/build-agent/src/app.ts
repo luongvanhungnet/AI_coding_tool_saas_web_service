@@ -24,6 +24,8 @@ export interface BuildAgentOptions {
   workspacesDir: string;
   monorepoNodeModules?: string;
   buildQueue?: BuildQueue;
+  rotatePairingToken?: boolean;
+  authRateLimit?: { maxFailures?: number; windowMs?: number; now?: () => number };
   detectEnv?: (workspaceRoot: string) => EnvironmentReport;
   webBuilder?: typeof runWebBuild;
   androidBuilder?: typeof runAndroidBuild;
@@ -156,7 +158,7 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
   hosting: LocalHostingManager;
   buildQueue: BuildQueue;
 }> {
-  const pairing = loadOrCreatePairingToken(options.dataDir);
+  const pairing = loadOrCreatePairingToken(options.dataDir, options.rotatePairingToken);
   const hosting = new LocalHostingManager();
   const buildQueue = options.buildQueue ?? new BuildQueue();
   const envDetector = options.detectEnv ?? detectEnvironment;
@@ -185,6 +187,10 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
     return reply.status(statusCode).send(mapped.payload);
   });
 
+  const { maxFailures = 5, windowMs = 30_000, now = Date.now } = options.authRateLimit ?? {};
+  let failures = 0;
+  let expiresAt = 0;
+
   app.addHook('onRequest', async (request, reply) => {
     const origin = request.headers.origin;
     if (origin && !isAllowedAgentOrigin(origin)) {
@@ -196,14 +202,27 @@ export async function createBuildAgent(options: BuildAgentOptions): Promise<{
       );
     }
     if (request.url === '/api/health') return;
-    if (!verifyBearerToken(request.headers.authorization, pairing.token)) {
-      return reply.status(401).send(
-        createErrorPayload({
-          code: 'ERR_UNAUTHORIZED',
-          message: 'Unauthorized: invalid or missing pairing token.',
-        }),
+    const timestamp = now();
+    if (timestamp >= expiresAt) failures = 0;
+    if (failures < maxFailures) {
+      if (verifyBearerToken(request.headers.authorization, pairing.token)) {
+        failures = 0;
+        return;
+      }
+      if (failures === 0) expiresAt = timestamp + windowMs;
+      failures += 1;
+    }
+    if (failures >= maxFailures) {
+      return reply.header('Retry-After', Math.ceil((expiresAt - timestamp) / 1000)).status(429).send(
+        createErrorPayload({ code: 'ERR_AUTH_RATE_LIMITED', message: 'Too many invalid pairing attempts.' }),
       );
     }
+    return reply.status(401).send(
+      createErrorPayload({
+        code: 'ERR_UNAUTHORIZED',
+        message: 'Unauthorized: invalid or missing pairing token.',
+      }),
+    );
   });
 
   app.addHook('onClose', async () => {

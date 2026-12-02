@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadOrCreatePairingToken, verifyBearerToken } from '../src/auth.js';
 import { createBuildAgent } from '../src/app.js';
 import { BuildAgentError, BuildQueue, type BuildResult } from '../src/builder.js';
 import {
@@ -90,6 +91,40 @@ describe('apps/build-agent — pairing auth, sandboxing, env detection, build qu
       expect(envJson.nodeVersion).toMatch(/^v\d+/);
       expect(envJson.npmVersion).toMatch(/^\d+\.\d+/);
       expect(envJson.readyForWebBuild).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('persists the rotated pairing token and rejects the old token', () => {
+    const directory = path.join(tmpRoot, 'pairing');
+    const first = loadOrCreatePairingToken(directory);
+    const rotated = loadOrCreatePairingToken(directory, true);
+    expect(rotated.token).not.toBe(first.token);
+    expect(loadOrCreatePairingToken(directory)).toEqual(rotated);
+    expect(verifyBearerToken(`Bearer ${first.token}`, rotated.token)).toBe(false);
+    expect(verifyBearerToken(`Bearer ${rotated.token}`, rotated.token)).toBe(true);
+  });
+
+  it('temporarily locks out repeated invalid pairing attempts', async () => {
+    let now = 0;
+    const { app, pairingToken } = await createBuildAgent({
+      dataDir: path.join(tmpRoot, 'data'),
+      workspacesDir: path.join(tmpRoot, 'workspaces'),
+      authRateLimit: { maxFailures: 2, windowMs: 100, now: () => now },
+    });
+    const request = (token: string) => app.inject({
+      url: '/api/env', headers: { authorization: `Bearer ${token}` },
+    });
+    try {
+      expect((await request('short')).statusCode).toBe(401);
+      const limited = await request('wrong');
+      expect(limited.statusCode).toBe(429);
+      assertStructuredError(limited.json(), 'ERR_AUTH_RATE_LIMITED');
+      expect((await request(pairingToken)).statusCode).toBe(429);
+      now += 100;
+      expect((await request(pairingToken)).statusCode).toBe(200);
+      expect((await request('short')).statusCode).toBe(401);
     } finally {
       await app.close();
     }
